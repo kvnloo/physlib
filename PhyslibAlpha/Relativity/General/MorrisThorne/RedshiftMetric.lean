@@ -256,8 +256,8 @@ end Entries
 
 /-- The Christoffel symbols of the Morris-Thorne metric with a redshift function. Only `Γ^r_{tt}`
 depends on the speed of light `c`. -/
-lemma christoffel_morrisThorneRedshift {c : SpeedOfLight} {Φ b : ℝ → ℝ} {x : Fin 4 → ℝ} (hΦ : ContDiff ℝ ∞ Φ)
-    (hb : ContDiff ℝ ∞ b) (hx : x ∈ morrisThorneDomain b) (a i j : Fin 4) :
+lemma christoffel_morrisThorneRedshift {c : SpeedOfLight} {Φ b : ℝ → ℝ} {x : Fin 4 → ℝ}
+    (hΦ : ContDiff ℝ ∞ Φ) (hb : ContDiff ℝ ∞ b) (hx : x ∈ morrisThorneDomain b) (a i j : Fin 4) :
     christoffel (morrisThorneRedshiftMetric c Φ b) x a i j
       = morrisThorneRedshiftGammaR c Φ b a i j (x 1) * schwarzschildGammaTheta a i j (x 2) := by
   have hc := c.val_ne_zero
