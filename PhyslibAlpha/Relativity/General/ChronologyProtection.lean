@@ -11,6 +11,7 @@ public import PhyslibAlpha.Relativity.General.ChronologyRelations
 public import PhyslibAlpha.Relativity.General.Curvature
 public import PhyslibAlpha.Relativity.General.EnergyConditions
 public import PhyslibAlpha.Relativity.General.Godel.ClosedTimelikeCurve
+public import PhyslibAlpha.Relativity.General.Godel.Einstein
 
 /-!
 
@@ -281,5 +282,120 @@ structure ChronologyProtectionHypotheses (G : ℝ) (c : SpeedOfLight)
   horizon_nonempty : (futureCauchyHorizon g X U S).Nonempty
   /-- The future Cauchy horizon of `S` is compactly generated. -/
   compactlyGenerated : IsCompactlyGeneratedOn g X U (futureCauchyHorizon g X U S)
+
+/-!
+
+## F. The Gödel universe
+
+-/
+
+/-- The time orientation `∂_t` of the Gödel universe. -/
+def godelTimeOrientation : (Fin 4 → ℝ) → Fin 4 → ℝ := fun _ => Pi.single 0 1
+
+/-- The vector field `∂_t` is a time orientation of the Gödel universe. -/
+lemma isTimeOrientationOn_godel {a : ℝ} (c : SpeedOfLight) :
+    IsTimeOrientationOn (godelMetric a c) godelDomain godelTimeOrientation where
+  continuousOn := continuousOn_const
+  isTimelike y _ := by
+    simp only [IsTimelike, godelTimeOrientation, godelMetric_bilin]
+    simp
+
+/-- Beyond the critical radius, the circle around the axis is a future-directed timelike curve
+for the time orientation `∂_t`, when it is run in the direction of increasing `φ`. -/
+lemma isFutureTimelikeCurveOn_godelCircle {a : ℝ} (ha : 0 < a) (c : SpeedOfLight)
+    {t₀ r₀ z₀ : ℝ} (h : godelCriticalRadius < r₀) :
+    IsFutureTimelikeCurveOn (godelMetric a c) godelTimeOrientation godelDomain
+      (godelCircle t₀ r₀ z₀) 0 (2 * Real.pi) := by
+  refine ⟨(isTimelikeLoopMod_godelCircle ha c h).1, fun s hs => ?_⟩
+  have hu : UniqueDiffWithinAt ℝ (Icc 0 (2 * Real.pi)) s :=
+    uniqueDiffOn_Icc (by positivity) s hs
+  rw [(hasDerivAt_godelCircle t₀ r₀ z₀ s).hasDerivWithinAt.derivWithin hu]
+  have hr : 0 < Real.sinh r₀ :=
+    Real.sinh_pos_iff.2 (godelCriticalRadius_pos.trans h)
+  have hc : 0 < (c : ℝ) := c.val_pos
+  simp only [godelTimeOrientation, godelMetric_bilin]
+  simp [godelCircle]
+  positivity
+
+/-- In the Gödel universe, the translate of a point of the circle beyond the critical radius by
+the period lies in the chronological future of the point. Modulo the period, the point is in its
+own chronological future. -/
+lemma godelCircle_add_period_mem_chronologicalFuture {a : ℝ} (ha : 0 < a) (c : SpeedOfLight)
+    {t₀ r₀ z₀ : ℝ} (h : godelCriticalRadius < r₀) :
+    godelCircle t₀ r₀ z₀ 0 + godelPeriod ∈
+      chronologicalFuture (godelMetric a c) godelTimeOrientation godelDomain
+        (godelCircle t₀ r₀ z₀ 0) := by
+  have hloop := (isTimelikeLoopMod_godelCircle (t₀ := t₀) (z₀ := z₀) ha c h).2
+  exact Relation.TransGen.single ⟨godelCircle t₀ r₀ z₀, 0, 2 * Real.pi,
+    isFutureTimelikeCurveOn_godelCircle ha c h, rfl, hloop⟩
+
+/-- In the Gödel universe, a set containing a point of the circle beyond the critical radius and
+its translate by the period is not achronal, so it is not a partial Cauchy surface. -/
+lemma godel_not_isAchronalOn {a : ℝ} (ha : 0 < a) (c : SpeedOfLight) {t₀ r₀ z₀ : ℝ}
+    (h : godelCriticalRadius < r₀) (hp : godelCircle t₀ r₀ z₀ 0 ∈ S)
+    (hq : godelCircle t₀ r₀ z₀ 0 + godelPeriod ∈ S) :
+    ¬ IsAchronalOn (godelMetric a c) godelTimeOrientation godelDomain S :=
+  not_isAchronalOn_of_mem_chronologicalFuture hp hq
+    (godelCircle_add_period_mem_chronologicalFuture ha c h)
+
+/-- The Einstein tensor of the Gödel universe contracted with a vector `u` is
+`Λ g(u, u) + (8 π G / c⁴) ρ g(u, ∂_t)²`. -/
+lemma einstein_godel_contract {a G : ℝ} (ha : 0 < a) (hG : G ≠ 0) (c : SpeedOfLight)
+    {x : Fin 4 → ℝ} (hx : x ∈ godelDomain) (u : Fin 4 → ℝ) :
+    Matrix.toBilin' (Matrix.of (einstein (godelMetric a c) x)) u u
+      = godelCosmologicalConstant a * Matrix.toBilin' (godelMetric a c x) u u
+        + 8 * Real.pi * G / (c : ℝ) ^ 4 * godelDensity G c a
+          * Matrix.toBilin' (godelMetric a c x) u (Pi.single 0 1) ^ 2 := by
+  have key := einstein_sub_cosmological_godel ha hG c hx
+  simp only [godelVelocityLower] at key
+  simp only [Matrix.toBilin'_apply', dotProduct, Matrix.mulVec, Fin.sum_univ_four,
+    Matrix.of_apply, Pi.single_apply]
+  have key' : ∀ i j, einstein (godelMetric a c) x i j
+      = godelCosmologicalConstant a * godelMetric a c x i j + 8 * Real.pi * G / (c : ℝ) ^ 4
+        * godelDensity G c a * godelMetric a c x i 0 * godelMetric a c x j 0 := by
+    intro i j
+    linarith [key i j]
+  simp only [key']
+  simp
+  ring
+
+/-- The Gödel universe satisfies the weak energy condition: the effective stress-energy tensor of
+the dust and the cosmological constant satisfies `T u u ≥ 0` for timelike `u`. -/
+lemma weakEnergyConditionOn_godelMetric {a G : ℝ} (ha : 0 < a) (hG : 0 < G) (c : SpeedOfLight) :
+    WeakEnergyConditionOn G c (godelMetric a c) godelDomain := by
+  intro x hx u hu
+  have hc : 0 < (c : ℝ) := c.val_pos
+  have hlor := (isLorentzianMetricOn_godelMetric ha c).lorentzian x hx
+  have he0 : Matrix.toBilin' (godelMetric a c x) (Pi.single 0 1) (Pi.single 0 1) = (c : ℝ) ^ 2 := by
+    rw [godelMetric_bilin]
+    simp
+  have hcs := hlor.mul_self_le_sq_of_isTimelike hu (Pi.single 0 1)
+  rw [he0] at hcs
+  simp only [einsteinStressEnergy, map_smul, LinearMap.smul_apply, smul_eq_mul]
+  rw [einstein_godel_contract ha hG.ne' c hx u]
+  set guu := Matrix.toBilin' (godelMetric a c x) u u
+  set P := Matrix.toBilin' (godelMetric a c x) u (Pi.single 0 1)
+  have hguu : 0 < guu := hu
+  have hρ : 0 < godelDensity G c a := by unfold godelDensity; positivity
+  have h1 : godelDensity G c a * (guu * (c : ℝ) ^ 2) ≤ godelDensity G c a * P ^ 2 :=
+    mul_le_mul_of_nonneg_left hcs hρ.le
+  have h2 : (c : ℝ) ^ 4 / (8 * Real.pi * G) * (godelCosmologicalConstant a * guu)
+      + godelDensity G c a * (guu * (c : ℝ) ^ 2) = guu * ((c : ℝ) ^ 4 / (16 * Real.pi * G * a ^ 2)) := by
+    have hπ := Real.pi_ne_zero
+    have : a ≠ 0 := ha.ne'
+    simp only [godelCosmologicalConstant, godelDensity]
+    field_simp
+    ring
+  have h3 : 0 ≤ guu * ((c : ℝ) ^ 4 / (16 * Real.pi * G * a ^ 2)) := by positivity
+  have h4 : (c : ℝ) ^ 4 / (8 * Real.pi * G) * (8 * Real.pi * G / (c : ℝ) ^ 4) = 1 := by
+    have hπ := Real.pi_ne_zero
+    field_simp
+  calc (0 : ℝ) ≤ (c : ℝ) ^ 4 / (8 * Real.pi * G) * (godelCosmologicalConstant a * guu)
+      + godelDensity G c a * P ^ 2 := by linarith
+    _ = _ := by
+      have : (c : ℝ) ^ 4 / (8 * Real.pi * G) * (8 * Real.pi * G / (c : ℝ) ^ 4 * godelDensity G c a * P ^ 2)
+          = godelDensity G c a * P ^ 2 := by
+        rw [← mul_assoc, ← mul_assoc, h4, one_mul]
+      rw [mul_add, this]
 
 end GeneralRelativity
