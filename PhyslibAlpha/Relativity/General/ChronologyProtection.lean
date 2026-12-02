@@ -356,7 +356,7 @@ lemma einstein_godel_contract {a G : ℝ} (ha : 0 < a) (hG : G ≠ 0) (c : Speed
     intro i j
     linarith [key i j]
   simp only [key']
-  simp
+  simp only [Fin.isValue, ↓reduceIte, mul_one, one_ne_zero, mul_zero, add_zero, Fin.reduceEq]
   ring
 
 /-- The Gödel universe satisfies the weak energy condition: the effective stress-energy tensor of
@@ -380,7 +380,8 @@ lemma weakEnergyConditionOn_godelMetric {a G : ℝ} (ha : 0 < a) (hG : 0 < G) (c
   have h1 : godelDensity G c a * (guu * (c : ℝ) ^ 2) ≤ godelDensity G c a * P ^ 2 :=
     mul_le_mul_of_nonneg_left hcs hρ.le
   have h2 : (c : ℝ) ^ 4 / (8 * Real.pi * G) * (godelCosmologicalConstant a * guu)
-      + godelDensity G c a * (guu * (c : ℝ) ^ 2) = guu * ((c : ℝ) ^ 4 / (16 * Real.pi * G * a ^ 2)) := by
+      + godelDensity G c a * (guu * (c : ℝ) ^ 2)
+      = guu * ((c : ℝ) ^ 4 / (16 * Real.pi * G * a ^ 2)) := by
     have hπ := Real.pi_ne_zero
     have : a ≠ 0 := ha.ne'
     simp only [godelCosmologicalConstant, godelDensity]
@@ -393,8 +394,9 @@ lemma weakEnergyConditionOn_godelMetric {a G : ℝ} (ha : 0 < a) (hG : 0 < G) (c
   calc (0 : ℝ) ≤ (c : ℝ) ^ 4 / (8 * Real.pi * G) * (godelCosmologicalConstant a * guu)
       + godelDensity G c a * P ^ 2 := by linarith
     _ = _ := by
-      have : (c : ℝ) ^ 4 / (8 * Real.pi * G) * (8 * Real.pi * G / (c : ℝ) ^ 4 * godelDensity G c a * P ^ 2)
-          = godelDensity G c a * P ^ 2 := by
+      have : (c : ℝ) ^ 4 / (8 * Real.pi * G)
+          * (8 * Real.pi * G / (c : ℝ) ^ 4 * godelDensity G c a * P ^ 2)
+            = godelDensity G c a * P ^ 2 := by
         rw [← mul_assoc, ← mul_assoc, h4, one_mul]
       rw [mul_add, this]
 
