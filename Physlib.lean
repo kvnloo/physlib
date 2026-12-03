@@ -137,6 +137,7 @@ public import Physlib.FluidDynamics.CauchyFlow.Newtonian
 public import Physlib.FluidDynamics.Euler.Basic
 public import Physlib.FluidDynamics.FluidFlow.Basic
 public import Physlib.FluidDynamics.FluidFlow.Continuity
+public import Physlib.FluidDynamics.LinearReservoir
 public import Physlib.FluidDynamics.FluidFlow.Incompressible
 public import Physlib.FluidDynamics.FluidFlow.Kinematics
 public import Physlib.FluidDynamics.FluidFlow.Momentum
