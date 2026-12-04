@@ -43,6 +43,9 @@ file). It states its hypotheses, in the coordinate spacetimes `(U, g)` with `U �
   a compact subset of `U`;
 - `WeakEnergyConditionOn`: the weak energy condition for the effective stress-energy tensor
   `T_{ab} = c⁴ G_{ab} / (8 π G)` defined by Einstein's equations;
+- `NullConvergenceConditionOn`: the null convergence condition `Ric(k, k) ≥ 0` for every null `k`,
+  shown to follow from the weak energy condition by Einstein's equation
+  (`WeakEnergyConditionOn.nullConvergenceConditionOn`), the first rung of the theorem;
 - `ChronologyProtectionHypotheses`: these hypotheses bundled together.
 
 We check that the definitions are consistent with the Gödel universe: it has a timelike curve
@@ -58,6 +61,9 @@ does not contradict the theorem, as there is no partial Cauchy surface through s
 - `futureDomainOfDependence`, `futureCauchyHorizon` : `D⁺(S)` and `H⁺(S)`.
 - `IsNullGeneratorOn`, `IsCompactlyGeneratedOn` : null generators, compact generation.
 - `einsteinStressEnergy`, `WeakEnergyConditionOn` : the weak energy condition.
+- `NullConvergenceConditionOn` : the null convergence condition `Ric(k, k) ≥ 0`.
+- `WeakEnergyConditionOn.nullConvergenceConditionOn` : the weak energy condition implies the null
+  convergence condition, by Einstein's equation.
 - `ChronologyProtectionHypotheses` : the hypotheses of Hawking's theorem.
 - `subset_futureDomainOfDependence` : `S ⊆ D⁺(S)`.
 - `IsAchronalOn.notMem_chronologyViolatingSet` : achronal sets avoid the chronology violating set.
@@ -70,8 +76,9 @@ does not contradict the theorem, as there is no partial Cauchy surface through s
 - B. Domains of dependence and Cauchy horizons
 - C. Null generators and compact generation
 - D. The weak energy condition
-- E. The hypotheses of the theorem
-- F. The Gödel universe
+- E. The null convergence condition
+- F. The hypotheses of the theorem
+- G. The Gödel universe
 
 ## iv. References
 
@@ -256,7 +263,52 @@ def WeakEnergyConditionOn (G : ℝ) (c : SpeedOfLight)
 
 /-!
 
-## E. The hypotheses of the theorem
+## E. The null convergence condition
+
+-/
+
+/-- The Einstein tensor contracted with a vector `k` that is `g`-orthogonal to itself (in
+particular, a null vector) equals the Ricci tensor contracted with it:
+`G_{ab} k^a k^b = R_{ab} k^a k^b`, since `G_{ab} = R_{ab} - g_{ab} R / 2` and `g_{ab} k^a k^b = 0`.
+-/
+lemma einstein_contract_eq_ricci_contract_of_self_orthogonal
+    (g : (Fin 4 → ℝ) → Matrix (Fin 4) (Fin 4) ℝ) (x : Fin 4 → ℝ) {k : Fin 4 → ℝ}
+    (hk : Matrix.toBilin' (g x) k k = 0) :
+    Matrix.toBilin' (Matrix.of (einstein g x)) k k
+      = Matrix.toBilin' (Matrix.of (ricci g x)) k k := by
+  have h : Matrix.toBilin' (Matrix.of (einstein g x)) k k
+      = Matrix.toBilin' (Matrix.of (ricci g x)) k k
+        - ricciScalar g x / 2 * Matrix.toBilin' (g x) k k := by
+    simp only [Matrix.toBilin'_apply, Matrix.of_apply, einstein, Fin.sum_univ_four]
+    ring
+  rw [h, hk]
+  ring
+
+/-- The null convergence condition on `U`: at every point of `U`, the Ricci tensor satisfies
+`R_{ab} k^a k^b ≥ 0` for every null vector `k`. This is the curvature form of Hawking's
+convergence condition for null geodesics. -/
+def NullConvergenceConditionOn (g : (Fin 4 → ℝ) → Matrix (Fin 4) (Fin 4) ℝ) (U : Set (Fin 4 → ℝ)) :
+    Prop :=
+  ∀ x ∈ U, ∀ k, IsNull (Matrix.toBilin' (g x)) k → 0 ≤ Matrix.toBilin' (Matrix.of (ricci g x)) k k
+
+/-- The weak energy condition implies the null convergence condition by Einstein's equation:
+`Ric(k, k) ≥ 0` for every null `k`. This is the first rung of Hawking's chronology protection
+theorem. -/
+lemma WeakEnergyConditionOn.nullConvergenceConditionOn {G : ℝ} (hG : 0 < G) (c : SpeedOfLight)
+    {g : (Fin 4 → ℝ) → Matrix (Fin 4) (Fin 4) ℝ} {U : Set (Fin 4 → ℝ)}
+    (hlor : IsLorentzianMetricOn g U) (h : WeakEnergyConditionOn G c g U) :
+    NullConvergenceConditionOn g U := by
+  intro x hx k hk
+  have hc : 0 < (c : ℝ) := c.val_pos
+  have hpos : 0 < (c : ℝ) ^ 4 / (8 * Real.pi * G) := by positivity
+  have hT := (h x hx).nullEnergyCondition (hlor.lorentzian x hx) k hk
+  simp only [einsteinStressEnergy, map_smul, LinearMap.smul_apply, smul_eq_mul,
+    mul_nonneg_iff_of_pos_left hpos] at hT
+  rwa [einstein_contract_eq_ricci_contract_of_self_orthogonal g x hk.1] at hT
+
+/-!
+
+## F. The hypotheses of the theorem
 
 -/
 
@@ -285,7 +337,7 @@ structure ChronologyProtectionHypotheses (G : ℝ) (c : SpeedOfLight)
 
 /-!
 
-## F. The Gödel universe
+## G. The Gödel universe
 
 -/
 
