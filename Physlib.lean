@@ -418,6 +418,7 @@ public import Physlib.QFT.PerturbationTheory.WickContraction.Involutions
 public import Physlib.QFT.PerturbationTheory.WickContraction.IsFull
 public import Physlib.QFT.PerturbationTheory.WickContraction.Join
 public import Physlib.QFT.PerturbationTheory.WickContraction.Perm
+public import Physlib.QFT.PerturbationTheory.WickContraction.PermCounterexample
 public import Physlib.QFT.PerturbationTheory.WickContraction.Sign.Basic
 public import Physlib.QFT.PerturbationTheory.WickContraction.Sign.InsertNone
 public import Physlib.QFT.PerturbationTheory.WickContraction.Sign.InsertSome
