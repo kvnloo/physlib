@@ -455,16 +455,20 @@ Instance resolution selects the former, so `∂ₜᵥ` of a trajectory in `Space
 
 /-- The components of the torsor derivative of a trajectory in `Space d` are the time
 derivatives of the coordinates of the trajectory. -/
+lemma derivVec_space_at {f : Time → Space d} {t : Time} (hf : DifferentiableAt ℝ f t)
+    (i : Fin d) : ∂ₜᵥ f t i = ∂ₜ (fun s => f s i) t := by
+  let g : Time → EuclideanSpace ℝ (Fin d) := fun s => f s -ᵥ f t
+  have hg : DifferentiableAt ℝ g t :=
+    ((Space.vsub_differentiable (f t)).differentiableAt).comp t hf
+  have hi := (EuclideanSpace.proj (𝕜 := ℝ) i).hasFDerivAt.comp t hg.hasFDerivAt
+  change HasFDerivAt (fun s => f s i - f t i) _ t at hi
+  rw [derivVec_eq, deriv_eq, ← fderiv_sub_const (c := f t i), hi.fderiv]
+  rfl
+
+/-- Componentwise differentiation of a differentiable trajectory in `Space`. -/
 lemma derivVec_space {f : Time → Space d} (hf : Differentiable ℝ f) (t : Time) (i : Fin d) :
-    ∂ₜᵥ f t i = ∂ₜ (fun s => f s i) t := by
-  have hv : Differentiable ℝ (fun s => (f s -ᵥ f t : EuclideanSpace ℝ (Fin d))) := by
-    apply differentiable_euclid
-    intro j
-    simp only [Space.vsub_apply]
-    exact ((Space.eval_differentiable j).comp hf).sub_const (f t j)
-  rw [derivVec_eq, deriv_eq, ← fderiv_euclid hv t 1]
-  simp only [Space.vsub_apply]
-  rw [fderiv_sub_const]
+    ∂ₜᵥ f t i = ∂ₜ (fun s => f s i) t :=
+  derivVec_space_at (hf t) i
 
 /-- The torsor derivative of a trajectory in `Space d` agrees with the vector space derivative
 `∂ₜ` under the identification of `Space d` with its displacement space given by the zero

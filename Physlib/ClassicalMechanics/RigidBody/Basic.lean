@@ -178,36 +178,16 @@ informal_lemma rigid_body_dof where
   tag := "LL32-6DF"
   deps := [``RigidBody]
 
-/-- The velocity v of any point in a rigid body is
-    v = V + Ω × r,
-    where V is the velocity of the origin of the moving system and Ω is the angular velocity. -/
-informal_lemma velocity_decomposition where
-  tag := "LL31.L3"
-  deps := [``RigidBody]
-
 /-- The angular velocity of rotation of a rigid body from a system of coordinates fixed in the
     body is independent of the system chosen. -/
 informal_lemma angular_velocity_is_well_defined where
   tag := "LL32-AM"
   deps := [``RigidBody]
 
-/-- The motion of a rigid body can be decomposed into a translation of some reference point plus a
-    rotation about that point. There exists a time-dependent vector V(t) and angular velocity ω(t)
-    such that v(r) = V + ω × r, where r is measured from the reference point. -/
-informal_lemma decomposition_of_motion where
-  tag := "LL32-DM"
-  deps := [``RigidBody]
-
 /-- The centre of mass of a rigid body moves as if all mass were concentrated at that
     point and acted upon by the resultant external force: M a_CM = ∑ F_ext. -/
 informal_lemma center_of_mass_point_moves_as_particle where
   tag := "LL32-CM"
-  deps := [``RigidBody]
-
-/-- The total angular momentum about a point O is L = ∫ r × v dm. With v = V + ω × r about the
-    centre of mass, L = R × (M V) + I_CM ω, where R is the centre of mass position. -/
-informal_lemma angular_momentum_about_point where
-  tag := "LL32-L"
   deps := [``RigidBody]
 
 /-- In the inertial frame, the translational equation of motion of a rigid body is given by
@@ -222,13 +202,6 @@ informal_lemma translational_equation_inertial where
     external torque. -/
 informal_lemma rotational_equation_inertial where
   tag := "LL32-ROT"
-  deps := [``RigidBody]
-
-/-- The kinetic energy decomposes into translational and rotational parts:
-    T = (1/2) M |V|² + (1/2) ω ⋅ I_CM ω.
-    Here V is the velocity of the centre of mass and I_CM is the inertia tensor about that point. -/
-informal_lemma kinetic_energy_decomposition where
-  tag := "LL32-TK"
   deps := [``RigidBody]
 
 /-- Because the inertia tensor is real symmetric, there exists an orthonormal basis of principal
