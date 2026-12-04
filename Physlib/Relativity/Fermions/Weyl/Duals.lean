@@ -132,19 +132,28 @@ lemma LeftHandedWeyl.dualEquiv_inv_hom_apply (ψ : DualLeftHandedWeyl) :
     LeftHandedWeyl.dualEquiv.symm ψ =
     LeftHandedWeyl.toFin2ℂEquiv.symm (!![0, -1; 1, 0] *ᵥ ψ.toFin2ℂ) := rfl
 
-/-- The linear equivalence between `rightHandedWeyl` and `DualRightHandedWeyl` given by multiplying
-an element of `rightHandedWeyl` by the matrix `εᵃ⁰ᵃ¹ = !![0, 1; -1, 0]]`.
--/
-informal_definition RightHandedWeyl.dualEquiv where
-  deps := [``RightHandedWeyl, ``DualRightHandedWeyl]
-  tag := "6VZR4"
+/-- The linear equivalence from right-handed Weyl fermions to their duals, given by
+multiplication by `!![0, 1; -1, 0]`. -/
+def rightHandedWeylDualEquiv : RightHandedWeyl ≃ₗ[ℂ] DualRightHandedWeyl :=
+  (RightHandedWeyl.toFin2ℂEquiv.trans
+    (SpecialLinearGroup.toLin' (⟨!![0, 1; -1, 0], by simp [Matrix.det_fin_two_of]⟩ :
+      SL(2,ℂ)))).trans DualRightHandedWeyl.toFin2ℂEquiv.symm
 
-/-- The linear equivalence `rightHandedWeylDualEquiv` is equivariant with respect to the action of
-`SL(2,C)` on `rightHandedWeyl` and `DualRightHandedWeyl`.
--/
-informal_lemma RightHandedWeyl.dualEquiv_equivariant where
-  deps := [``RightHandedWeyl.dualEquiv]
-  tag := "6VZSG"
+/-- The duality linear equivalence for right-handed Weyl fermions. -/
+abbrev RightHandedWeyl.dualEquiv : RightHandedWeyl ≃ₗ[ℂ] DualRightHandedWeyl :=
+  rightHandedWeylDualEquiv
+
+/-- Right-handed Weyl duality intertwines the two representations of `SL(2, ℂ)`. -/
+lemma RightHandedWeyl.dualEquiv_equivariant (M : SL(2,ℂ)) (ψ : RightHandedWeyl) :
+    rightHandedWeylDualEquiv (RightHandedWeyl.rep M ψ) =
+      DualRightHandedWeyl.rep M (rightHandedWeylDualEquiv ψ) := by
+  change DualRightHandedWeyl.toFin2ℂEquiv.symm (!![0, 1; -1, 0] *ᵥ M.1.map star *ᵥ ψ.val) =
+    DualRightHandedWeyl.toFin2ℂEquiv.symm ((M.1⁻¹).conjTranspose *ᵥ !![0, 1; -1, 0] *ᵥ ψ.val)
+  rw [EquivLike.apply_eq_iff_eq, mulVec_mulVec, mulVec_mulVec, Lorentz.SL2C.inverse_coe,
+    SpecialLinearGroup.coe_inv, Matrix.adjugate_fin_two]
+  apply congrArg (· *ᵥ ψ.val)
+  ext1 i j
+  fin_cases i <;> fin_cases j <;> simp [Matrix.mul_apply, Fin.sum_univ_two]
 
 end
 
