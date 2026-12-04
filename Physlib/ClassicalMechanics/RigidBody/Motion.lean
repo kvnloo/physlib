@@ -5,7 +5,7 @@ Authors: Giuseppe Sorge
 -/
 module
 
-public import Physlib.ClassicalMechanics.RigidBody.Basic
+public import Physlib.ClassicalMechanics.RigidBody.MassDistribution
 public import Physlib.SpaceAndTime.Time.MatrixDerivatives
 /-!
 
@@ -117,6 +117,13 @@ noncomputable def massDistribution {d : ℕ} (M : RigidBodyMotion d) (t : Time) 
     { toFun := fun f => M.ρ (f.comp ⟨M.displacement t, (M.displacement_contDiff t).contMDiff⟩)
       map_add' := fun f g => by rw [ContMDiffMap.add_comp, map_add]
       map_smul' := fun r f => by rw [ContMDiffMap.smul_comp, map_smul, RingHom.id_apply] }
+
+/-- Integrating in the instantaneous mass distribution is integration of the pulled-back
+integrand over the body-frame mass distribution. -/
+lemma massDistribution_rho_cmap {d : ℕ} (M : RigidBodyMotion d) (t : Time)
+    (f : Space d → ℝ) (hf : ContDiff ℝ ⊤ f) :
+    (M.massDistribution t).ρ (cmap f hf) =
+      M.ρ (cmap (fun y => f (M.displacement t y)) (hf.comp (M.displacement_contDiff t))) := rfl
 
 /-- The motion preserves the total mass: the mass distribution at any time `t` has the same total
 mass as the body. -/
