@@ -215,26 +215,143 @@ informal_lemma not_achievesRate_gt_log_dim_in where
   deps := [``AchievesRate, ``Emulates, ``εApproximates]
   tag := "QI-cap-rateIn"
 
-noncomputable section AristotleLemmas
+section DimensionBounds
 
-end AristotleLemmas
+open scoped BigOperators Matrix ComplexOrder MatrixOrder
 
-/-- A channel cannot achieve a rate greater than log2(D), where D is the output dimension.
+/-- Fidelity with a basis state is the square root of its diagonal probability. -/
+private lemma fidelity_pure_basis (ρ : MState d₁) (i : d₁) :
+    ρ.fidelity (MState.pure (Ket.basis i)) = Real.sqrt (ρ.m i i).re := by
+  let p : d₁ → ℝ := fun j ↦ if i = j then 1 else 0
+  have hp : (MState.pure (Ket.basis i)).M = HermitianMat.diagonal ℂ p := by
+    apply HermitianMat.ext
+    ext a b
+    change (MState.pure (Ket.basis i)).m a b = _
+    simp only [MState.pure_apply, Ket.basis, Ket.apply, HermitianMat.diagonal_mat,
+      Matrix.diagonal_apply, p]
+    split_ifs <;> simp_all
+  rw [MState.fidelity_symm, MState.fidelity, hp]
+  simp only [HermitianMat.sqrt, HermitianMat.cfc_diagonal]
+  have hs : Real.sqrt ∘ p = p := by
+    funext j
+    by_cases h : i = j <;> simp [p, h]
+  rw [hs]
+  let q : d₁ → ℝ := fun j ↦ if i = j then (ρ.m i i).re else 0
+  have hq : ρ.M.conj (HermitianMat.diagonal ℂ p).mat = HermitianMat.diagonal ℂ q := by
+    apply HermitianMat.ext
+    rw [HermitianMat.conj_apply_mat, (HermitianMat.diagonal ℂ p).conjTranspose_mat]
+    simp only [HermitianMat.diagonal_mat]
+    ext a b
+    change _ = Matrix.diagonal (fun j => (q j : ℂ)) a b
+    simp only [Matrix.diagonal_apply, p, q]
+    have hre : ((ρ.m i i).re : ℂ) = ρ.m i i := by
+      exact congrFun ρ.Hermitian.coe_re_diag i
+    by_cases hab : a = b
+    · subst b
+      by_cases hia : i = a
+      · subst a
+        simp [hre]
+      · simp [hia]
+    · by_cases hia : i = a <;> by_cases hib : i = b <;>
+        simp_all [Ne.symm hab]
+  rw [hq, HermitianMat.cfc_diagonal, HermitianMat.trace_diagonal]
+  simp [q, apply_ite]
 
-  Formal statement: (Λ : CPTPMap d₁ d₂) {R : ℝ}
-      (hR : Real.logb 2 (Fintype.card d₂) < R) : ¬Λ.AchievesRate R
-  -/
-informal_lemma not_achievesRate_gt_log_dim_out where
-  deps := [``not_achievesRate_gt_log_dim_in, ``emulates_trans, ``piProd_id]
-  tag := "QI-cap-rateOut"
+/-- The diagonal success probabilities of a channel factoring through an intermediate space sum
+to at most its dimension. Thus uniformly high fidelity requires a large intermediate space. -/
+private lemma card_mul_sq_le_of_factor (E : CPTPMap d₁ d₂) (D : CPTPMap d₂ d₁) {ε : ℝ}
+    (hε : ε ≤ 1) (h : (D.compose E).εApproximates id ε) :
+    (1 - ε)^2 * Fintype.card d₁ ≤ (Fintype.card d₂ : ℝ) := by
+  let T : HermitianMat d₁ ℂ := PTPMap.instFunLike.coe D.toPTPMap (1 : HermitianMat d₂ ℂ)
+  have htrace : T.trace = Fintype.card d₂ := by
+    rw [HermitianMat.trace_eq_re_trace]
+    change Complex.re ((D.map 1).trace) = _
+    rw [D.TP, Matrix.trace_one, Complex.natCast_re]
+  have hdiag (i : d₁) : (1 - ε)^2 ≤ (T.mat i i).re := by
+    let ψ := MState.pure (Ket.basis i)
+    have hfid := h ψ
+    rw [compose_eq, id_MState, fidelity_pure_basis] at hfid
+    have hle : (D (E ψ)).M ≤ T :=
+      ContinuousOrderHomClass.map_monotone D.toPTPMap (E ψ).le_one
+    have hm := Matrix.PosSemidef.diag_mono (show (D (E ψ)).m ≤ T.mat from hle) i
+    have hn := (D (E ψ)).psd.diag_nonneg (i := i)
+    calc
+      (1 - ε)^2 ≤ ((D (E ψ)).m i i).re := by
+        rw [← Real.sq_sqrt (show 0 ≤ ((D (E ψ)).m i i).re from hn.1)]
+        exact pow_le_pow_left₀ (sub_nonneg.mpr hε) hfid 2
+      _ ≤ (T.mat i i).re := hm.1
+  calc
+    (1 - ε)^2 * Fintype.card d₁ = ∑ _ : d₁, (1 - ε)^2 := by simp [mul_comm]
+    _ ≤ ∑ i, (T.mat i i).re := Finset.sum_le_sum fun i _ => hdiag i
+    _ = T.trace := by
+      rw [HermitianMat.trace_eq_re_trace, Matrix.trace, map_sum]
+      rfl
+    _ = Fintype.card d₂ := htrace
 
-/-- The achievable rates are a bounded set.
+/-- A uniform lower bound on the intermediate dimension gives an asymptotic rate bound. -/
+private lemma rate_le_log_of_dimension_bound {K : ℕ} {R : ℝ}
+    (h : ∀ ε : ℝ, 0 < ε → ε ≤ 1 →
+      ∃ (n m : ℕ), 0 < n ∧ R * n ≤ Real.logb 2 m ∧ (1 - ε)^2 * m ≤ (K : ℝ)^n) :
+    R ≤ Real.logb 2 K := by
+  by_contra! hR
+  let L := Real.logb 2 K
+  -- Choose the error so that its logarithmic cost is only half the rate gap.
+  let gap := (L - R) / 2
+  have hgap : gap < 0 := by dsimp [gap, L]; linarith
+  let t : ℝ := 2 ^ gap
+  have ht : 0 < t := Real.rpow_pos_of_pos (by norm_num) _
+  have ht₁ : t < 1 := Real.rpow_lt_one_of_one_lt_of_neg (by norm_num) hgap
+  let ε := 1 - Real.sqrt t
+  have hε : 0 < ε := sub_pos.mpr <| by simpa using Real.sqrt_lt_sqrt ht.le ht₁
+  have hε₁ : ε ≤ 1 := sub_le_self _ (Real.sqrt_nonneg _)
+  obtain ⟨n, m, hn, hrate, hdim⟩ := h ε hε hε₁
+  have hL : 0 ≤ L := (Nat.cast_nonneg _).trans (Real.log2_le_logb K)
+  have hn₁ : (1 : ℝ) ≤ n := by exact_mod_cast hn
+  have hm : 0 < m := by
+    by_contra! hm
+    have hm₀ : m = 0 := Nat.eq_zero_of_le_zero hm
+    rw [hm₀, Nat.cast_zero, Real.logb_zero] at hrate
+    exact (not_le_of_gt (mul_pos (hL.trans_lt hR) (by positivity))) hrate
+  have hdim' : t * m ≤ (K : ℝ)^n := by
+    simpa only [ε, sub_sub_cancel, Real.sq_sqrt ht.le] using hdim
+  have hlog := Real.logb_le_logb_of_le (b := 2) (by norm_num)
+    (mul_pos ht (Nat.cast_pos.mpr hm)) hdim'
+  rw [Real.logb_mul ht.ne' (Nat.cast_pos.mpr hm).ne', Real.logb_pow] at hlog
+  have hlogt : Real.logb 2 t = gap := Real.logb_rpow (by norm_num) (by norm_num)
+  rw [hlogt] at hlog
+  change gap + Real.logb 2 m ≤ (n : ℝ) * L at hlog
+  have hg : gap = (L - R) / 2 := rfl
+  have hmul := mul_nonneg (sub_nonneg.mpr (show L ≤ R from hR.le)) (sub_nonneg.mpr hn₁)
+  nlinarith
 
-  Formal statement: (Λ : CPTPMap d₁ d₂) : BddAbove {R | Λ.AchievesRate R}
-  -/
-informal_lemma bddAbove_achievesRate where
-  deps := [``not_achievesRate_gt_log_dim_in]
-  tag := "QI-cap-bdd"
+/-- A channel cannot achieve a rate greater than log2(D), where D is the output dimension. -/
+lemma not_achievesRate_gt_log_dim_out (Λ : CPTPMap d₁ d₂) {R : ℝ}
+    (hR : Real.logb 2 (Fintype.card d₂) < R) : ¬Λ.AchievesRate R := by
+  intro h
+  refine hR.not_ge (rate_le_log_of_dimension_bound fun ε hε hε₁ => ?_)
+  obtain ⟨n, hn, m, B, ⟨E, D, rfl⟩, hrate, happ⟩ := h ε hε
+  refine ⟨n, m, hn, hrate, ?_⟩
+  simpa [Fintype.card_pi] using
+    card_mul_sq_le_of_factor ((piProd fun _ : Fin n => Λ).compose E) D hε₁ happ
+
+end DimensionBounds
+
+/-- The achievable rates are bounded above by the logarithm of the output dimension. -/
+lemma bddAbove_achievesRate (Λ : CPTPMap d₁ d₂) : BddAbove {R | Λ.AchievesRate R} := by
+  refine ⟨Real.logb 2 (Fintype.card d₂), ?_⟩
+  intro R h
+  exact le_of_not_gt fun hR => not_achievesRate_gt_log_dim_out Λ hR h
+
+/-- Local input-dimension bound for the capacity proof, independent of the public stub. -/
+private lemma not_achievesRate_gt_log_dim_in_aux (Λ : CPTPMap d₁ d₂) {R : ℝ}
+    (hR : Real.logb 2 (Fintype.card d₁) < R) : ¬Λ.AchievesRate R := by
+  intro h
+  refine hR.not_ge (rate_le_log_of_dimension_bound fun ε hε hε₁ => ?_)
+  obtain ⟨n, hn, m, B, ⟨E, D, rfl⟩, hrate, happ⟩ := h ε hε
+  refine ⟨n, m, hn, hrate, ?_⟩
+  simpa [Fintype.card_pi] using
+    card_mul_sq_le_of_factor E (D.compose (piProd fun _ : Fin n => Λ)) hε₁
+      (by simpa only [compose_assoc] using happ)
 
 end AchievesRate
 
@@ -253,14 +370,16 @@ theorem zero_le_quantumCapacity (Λ : CPTPMap d₁ d₂) [Nonempty d₁] :
   · exact le_csSup h (achievesRate_0 Λ)
   · exact (Real.sSup_of_not_bddAbove h).ge
 
-/-- Quantum channel capacity is at most log2(D), where D is the input dimension.
-
-  Formal statement: (Λ : CPTPMap d₁ d₂) :
-      Λ.quantumCapacity ≤ Real.logb 2 (Fintype.card d₁)
-  -/
-informal_lemma quantumCapacity_ge_log_dim_in where
-  deps := [``quantumCapacity, ``not_achievesRate_gt_log_dim_in]
-  tag := "QI-cap-logIn"
+/-- Quantum channel capacity is at most log2(D), where D is the input dimension. -/
+lemma quantumCapacity_ge_log_dim_in (Λ : CPTPMap d₁ d₂) :
+    Λ.quantumCapacity ≤ Real.logb 2 (Fintype.card d₁) := by
+  unfold quantumCapacity
+  rcases Set.eq_empty_or_nonempty {R | Λ.AchievesRate R} with h | h
+  · rw [h, Real.sSup_empty]
+    exact (Nat.cast_nonneg _).trans (Real.log2_le_logb _)
+  · apply csSup_le h
+    intro R hR
+    exact le_of_not_gt fun hlt => not_achievesRate_gt_log_dim_in_aux Λ hlt hR
 
 /-- The LSD (Lloyd-Shor-Devetak) theorem: the quantum capacity is at least as large the
 single-copy coherent information. The "coherent information" is used in literature to refer to
