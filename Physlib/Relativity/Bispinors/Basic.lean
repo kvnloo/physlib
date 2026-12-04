@@ -57,21 +57,49 @@ def coBispinorDown (p : ℂT[.down]) : ℂT[.downL, .downR] := permT id (IsReind
 
 -/
 
-/-- `{contrBispinorUp p | α β = εL | α α' ⊗ εR | β β'⊗ contrBispinorDown p | α' β' }ᵀ`.
+/-- Raising both Weyl indices after lowering them recovers the original tensor. -/
+private lemma raise_lower_weyl (t : ℂT[.upL, .upR]) :
+    {t | α β =
+      εL | α α' ⊗ εR | β β' ⊗
+        (permT id IsReindexing.auto
+          {εL' | α'' α' ⊗ εR' | β'' β' ⊗ t | α'' β''}ᵀ : ℂT[.downL, .downR]) | α' β' }ᵀ := by
+  let lower : ℂT[.upL, .upR] →ₗ[ℂ] ℂT[.downL, .downR] :=
+    permT id IsReindexing.auto ∘ₗ contrT 2 0 3 (contrT_decide rfl) ∘ₗ
+      contrT 4 2 5 (contrT_decide rfl) ∘ₗ prodT (prodT εL' εR')
+  let raise : ℂT[.downL, .downR] →ₗ[ℂ] ℂT[.upL, .upR] :=
+    permT ![0, 1] IsReindexing.auto ∘ₗ contrT 2 1 3 (contrT_decide rfl) ∘ₗ
+      contrT 4 3 5 (contrT_decide rfl) ∘ₗ prodT (prodT εL εR)
+  change LinearMap.id (R := ℂ) t = (raise ∘ₗ lower) t
+  apply DFunLike.congr_fun
+  -- It suffices to check the composition on the Weyl tensor basis.
+  apply (Tensor.basis _).ext
+  intro a
+  simp only [raise, lower, LinearMap.id_apply, LinearMap.comp_apply]
+  rw [basis_eq_ofGaussianInt]
+  conv_rhs =>
+    simp only [leftMetric_eq_ofGaussianInt, rightMetric_eq_ofGaussianInt,
+      dualLeftMetric_eq_ofGaussianInt, dualRightMetric_eq_ofGaussianInt,
+      prodT_ofGaussianInt_ofGaussianInt, contrT_ofGaussianInt, permT_ofGaussianInt]
+  apply (Tensor.basis _).repr.injective
+  ext b
+  simp only [ofGaussianInt_basis_repr_apply]
+  -- The combined metric contraction reduces to the identity in Gaussian integer coordinates.
+  congr 1
+  decide +revert +kernel
 
-Proof: expand `contrBispinorDown` and use fact that metrics contract to the identity.
--/
-informal_lemma contrBispinorUp_eq_metric_contr_contrBispinorDown where
-  deps := [``contrBispinorUp, ``contrBispinorDown, ``leftMetric, ``rightMetric]
-  tag := "6V2PV"
+/-- The up-index bispinor of a contravariant vector is recovered by contracting its
+down-index bispinor with the left and right Weyl metrics. -/
+lemma contrBispinorUp_eq_metric_contr_contrBispinorDown (p : ℂT[.up]) :
+    {contrBispinorUp p | α β =
+      εL | α α' ⊗ εR | β β' ⊗ contrBispinorDown p | α' β' }ᵀ :=
+  raise_lower_weyl _
 
-/-- `{coBispinorUp p | α β = εL | α α' ⊗ εR | β β'⊗ coBispinorDown p | α' β' }ᵀ`.
-
-proof: expand `coBispinorDown` and use fact that metrics contract to the identity.
--/
-informal_lemma coBispinorUp_eq_metric_contr_coBispinorDown where
-  deps := [``coBispinorUp, ``coBispinorDown, ``leftMetric, ``rightMetric]
-  tag := "6V2P6"
+/-- The up-index bispinor of a covariant vector is recovered by contracting its
+down-index bispinor with the left and right Weyl metrics. -/
+lemma coBispinorUp_eq_metric_contr_coBispinorDown (p : ℂT[.down]) :
+    {coBispinorUp p | α β =
+      εL | α α' ⊗ εR | β β' ⊗ coBispinorDown p | α' β' }ᵀ :=
+  raise_lower_weyl _
 
 end complexLorentzTensor
 end
