@@ -336,13 +336,22 @@ theorem not_achievesRate_gt_log_dim_out (Λ : CPTPMap d₁ d₂) {R : ℝ}
 
 end DimensionBounds
 
-/-- The achievable rates are a bounded set.
+/-- The achievable rates are bounded above by the logarithm of the output dimension. -/
+theorem bddAbove_achievesRate (Λ : CPTPMap d₁ d₂) : BddAbove {R | Λ.AchievesRate R} := by
+  refine ⟨Real.logb 2 (Fintype.card d₂), ?_⟩
+  intro R h
+  exact le_of_not_gt fun hR => not_achievesRate_gt_log_dim_out Λ hR h
 
-  Formal statement: (Λ : CPTPMap d₁ d₂) : BddAbove {R | Λ.AchievesRate R}
-  -/
-informal_lemma bddAbove_achievesRate where
-  deps := [``not_achievesRate_gt_log_dim_in]
-  tag := "QI-cap-bdd"
+/-- Local input-dimension bound for the capacity proof, independent of the public stub. -/
+private lemma not_achievesRate_gt_log_dim_in_aux (Λ : CPTPMap d₁ d₂) {R : ℝ}
+    (hR : Real.logb 2 (Fintype.card d₁) < R) : ¬Λ.AchievesRate R := by
+  intro h
+  refine hR.not_ge (rate_le_log_of_dimension_bound fun ε hε hε₁ => ?_)
+  obtain ⟨n, hn, m, B, ⟨E, D, rfl⟩, hrate, happ⟩ := h ε hε
+  refine ⟨n, m, hn, hrate, ?_⟩
+  simpa [Fintype.card_pi] using
+    card_mul_sq_le_of_factor E (D.compose (piProd fun _ : Fin n => Λ)) hε₁
+      (by simpa only [compose_assoc] using happ)
 
 end AchievesRate
 
@@ -361,14 +370,16 @@ theorem zero_le_quantumCapacity (Λ : CPTPMap d₁ d₂) [Nonempty d₁] :
   · exact le_csSup h (achievesRate_0 Λ)
   · exact (Real.sSup_of_not_bddAbove h).ge
 
-/-- Quantum channel capacity is at most log2(D), where D is the input dimension.
-
-  Formal statement: (Λ : CPTPMap d₁ d₂) :
-      Λ.quantumCapacity ≤ Real.logb 2 (Fintype.card d₁)
-  -/
-informal_lemma quantumCapacity_ge_log_dim_in where
-  deps := [``quantumCapacity, ``not_achievesRate_gt_log_dim_in]
-  tag := "QI-cap-logIn"
+/-- Quantum channel capacity is at most log2(D), where D is the input dimension. -/
+theorem quantumCapacity_ge_log_dim_in (Λ : CPTPMap d₁ d₂) :
+    Λ.quantumCapacity ≤ Real.logb 2 (Fintype.card d₁) := by
+  unfold quantumCapacity
+  rcases Set.eq_empty_or_nonempty {R | Λ.AchievesRate R} with h | h
+  · rw [h, Real.sSup_empty]
+    exact (Nat.cast_nonneg _).trans (Real.log2_le_logb _)
+  · apply csSup_le h
+    intro R hR
+    exact le_of_not_gt fun hlt => not_achievesRate_gt_log_dim_in_aux Λ hlt hR
 
 /-- The LSD (Lloyd-Shor-Devetak) theorem: the quantum capacity is at least as large the
 single-copy coherent information. The "coherent information" is used in literature to refer to
