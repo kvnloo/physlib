@@ -146,6 +146,17 @@ lemma deriv_orientation_mulVec_eq_angularVelocity_cross (M : RigidBodyMotion 3) 
     M.orientation_mulVec_sub_centerOfMass t y,
     ← M.crossProductMatrix_angularVelocity t hR, Matrix.crossProductMatrix_mulVec]
 
+/-- The velocity of a material point is the velocity of the centre of mass plus the
+rotation contribution, with differentiability required only at time `t`. -/
+lemma velocity_eq_angularVelocity_at (M : RigidBodyMotion 3) (y : Space 3) (t : Time)
+    (hR : DifferentiableAt ℝ (fun s => (M.orientation s).1) t)
+    (hX : DifferentiableAt ℝ M.comTrajectory t) :
+    (M.velocity y t : Fin 3 → ℝ) = (M.centerOfMassVelocity t : Fin 3 → ℝ)
+      + (M.angularVelocity t ⨯₃ fun j => M.displacement t y j - M.comTrajectory t j) := by
+  funext j
+  rw [Pi.add_apply, M.velocity_eq_deriv_orientation_at y t j hR hX, add_comm,
+    M.deriv_orientation_mulVec_eq_angularVelocity_cross y t hR]
+
 /-- The Landau–Lifshitz velocity decomposition `v = V + ω × r` for a rigid body in three
 dimensions: the velocity of a body point is the centre-of-mass velocity plus the cross product of
 the angular velocity with the point's position relative to the centre of mass. -/
@@ -153,8 +164,7 @@ theorem velocity_eq_angularVelocity (M : RigidBodyMotion 3) (y : Space 3) (t : T
     (hR : Differentiable ℝ (fun s => (M.orientation s).1)) (hX : Differentiable ℝ M.comTrajectory) :
     M.velocity y t i = M.centerOfMassVelocity t i
         + (M.angularVelocity t ⨯₃ fun j => M.displacement t y j - M.comTrajectory t j) i := by
-  rw [M.velocity_eq_deriv_orientation y t i hR hX, add_comm,
-    M.deriv_orientation_mulVec_eq_angularVelocity_cross y t (hR t)]
+  exact congrFun (M.velocity_eq_angularVelocity_at y t (hR t) (hX t)) i
 
 /-- The velocity of a material point is the velocity of any body-fixed reference point plus
 `ω × r`, where `r` is the instantaneous inertial-frame displacement from that reference point.
@@ -164,19 +174,13 @@ lemma velocity_decomposition (M : RigidBodyMotion 3) (y y₀ : Space 3) (t : Tim
     (hX : DifferentiableAt ℝ M.comTrajectory t) :
     (M.velocity y t : Fin 3 → ℝ) = (M.velocity y₀ t : Fin 3 → ℝ)
       + (M.angularVelocity t ⨯₃ fun j => M.displacement t y j - M.displacement t y₀ j) := by
-  have hv (z : Space 3) :
-      (M.velocity z t : Fin 3 → ℝ) =
-        (M.angularVelocity t ⨯₃ fun j => M.displacement t z j - M.comTrajectory t j)
-        + (M.centerOfMassVelocity t : Fin 3 → ℝ) := by
-    funext j
-    rw [M.velocity_eq_deriv_orientation_at z t j hR hX, Pi.add_apply,
-      M.deriv_orientation_mulVec_eq_angularVelocity_cross z t hR]
   have hr : (fun j => M.displacement t y j - M.displacement t y₀ j) =
       (fun j => M.displacement t y j - M.comTrajectory t j)
         - (fun j => M.displacement t y₀ j - M.comTrajectory t j) := by
     funext j
     exact (sub_sub_sub_cancel_right _ _ _).symm
-  rw [hv y, hv y₀, hr, map_sub]
+  rw [M.velocity_eq_angularVelocity_at y t hR hX,
+    M.velocity_eq_angularVelocity_at y₀ t hR hX, hr, map_sub]
   abel
 
 /-- The body-frame (co-rotating) angular velocity tensor `Ω_body(t) = R(t)ᵀ Ṙ(t)` of a rigid body

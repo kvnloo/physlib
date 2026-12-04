@@ -24,6 +24,8 @@ The three-dimensional decompositions use the spatial angular velocity from `Angu
   is the cross product of angular velocity and relative position.
 * `RigidBodyMotion.kinetic_energy_decomposition`: the translational and inertia contributions
   to the kinetic energy.
+* `RigidBodyMotion.angular_momentum_about_point`: the orbital and spin contributions
+  to angular momentum about a fixed point.
 
 ## iii. Table of contents
 
@@ -37,7 +39,11 @@ The three-dimensional decompositions use the spatial angular velocity from `Angu
 
 @[expose] public section
 
-/-! ## A. Rigid-body mechanics roadmap -/
+/-!
+
+## A. Rigid-body mechanics roadmap
+
+-/
 
 namespace RigidBody
 
@@ -82,7 +88,8 @@ informal_lemma center_of_mass_point_moves_as_particle where
   deps := [``RigidBody]
 
 /-- The total angular momentum about a point O is L = ∫ r × v dm. With v = V + ω × r about the
-    centre of mass, L = R × (M V) + I_CM ω, where R is the centre of mass position. -/
+    centre of mass, L = R × (M V) + I_CM ω, where R is the centre of mass position relative to O.
+    See `RigidBodyMotion.angular_momentum_about_point`. -/
 informal_lemma angular_momentum_about_point where
   tag := "LL32-L"
   deps := [``RigidBody]

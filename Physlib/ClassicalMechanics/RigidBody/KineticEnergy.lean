@@ -96,6 +96,21 @@ noncomputable def kineticEnergy {d : ℕ} (M : RigidBodyMotion d) (t : Time) : �
 
 /-- For a differentiable motion the integrand of `kineticEnergy` is the squared speed of the
 honest point velocity: `T = ½ ∫ ⟪v, v⟫ dm` with `v = ∂ₜ (displacement · y)`. -/
+lemma kineticEnergy_eq_integral_velocity_at {d : ℕ} (M : RigidBodyMotion d) (t : Time)
+    (hR : DifferentiableAt ℝ (fun s => (M.orientation s).1) t)
+    (hX : DifferentiableAt ℝ M.comTrajectory t) :
+    M.kineticEnergy t = (1 / (2 : ℝ)) * M.ρ (cmap
+      (fun y => (⟪M.velocity y t, M.velocity y t⟫_ℝ))
+      (by
+        simp only [← M.velocityClosedForm_eq_velocity_at t hR hX]
+        exact M.contDiff_velocityClosedForm_inner t)) := by
+  rw [kineticEnergy]
+  congr 2
+  ext y
+  simp only [cmap_apply, M.velocityClosedForm_eq_velocity_at t hR hX]
+
+/-- For a differentiable motion the integrand of `kineticEnergy` is the squared speed of the
+honest point velocity: `T = ½ ∫ ⟪v, v⟫ dm` with `v = ∂ₜ (displacement · y)`. -/
 lemma kineticEnergy_eq_integral_velocity {d : ℕ} (M : RigidBodyMotion d) (t : Time)
     (hR : Differentiable ℝ (fun s => (M.orientation s).1))
     (hX : Differentiable ℝ M.comTrajectory) :
@@ -103,11 +118,8 @@ lemma kineticEnergy_eq_integral_velocity {d : ℕ} (M : RigidBodyMotion d) (t : 
       (fun y => (⟪M.velocity y t, M.velocity y t⟫_ℝ))
       (by
         simp only [← M.velocityClosedForm_eq_velocity t hR hX]
-        exact M.contDiff_velocityClosedForm_inner t)) := by
-  rw [kineticEnergy]
-  congr 2
-  ext y
-  simp only [cmap_apply, M.velocityClosedForm_eq_velocity t hR hX]
+        exact M.contDiff_velocityClosedForm_inner t)) :=
+  M.kineticEnergy_eq_integral_velocity_at t (hR t) (hX t)
 
 /-- The squared-speed integrand of `kineticEnergy` splits into the squared rotational speed
 `|Ṙ (y − c)|²`, a term linear in the body-frame coordinate `y − c`, and the constant squared
@@ -187,17 +199,18 @@ theorem kineticEnergy_eq_translational_add_angularVelocity (M : RigidBodyMotion 
 The angular velocity and the centre-of-mass inertia tensor are both in inertial-frame axes.
 The differentiability hypotheses ensure that the kinetic energy uses the actual velocities. -/
 lemma kinetic_energy_decomposition (M : RigidBodyMotion 3) (t : Time)
-    (h : M.mass ≠ 0) (hR : Differentiable ℝ (fun s => (M.orientation s).1))
-    (hX : Differentiable ℝ M.comTrajectory) :
+    (h : M.mass ≠ 0)
+    (hR : DifferentiableAt ℝ (fun s => (M.orientation s).1) t)
+    (hX : DifferentiableAt ℝ M.comTrajectory t) :
     (1 / (2 : ℝ)) * M.ρ (cmap (fun y => ⟪M.velocity y t, M.velocity y t⟫_ℝ)
         (by
-          simp only [← M.velocityClosedForm_eq_velocity t hR hX]
+          simp only [← M.velocityClosedForm_eq_velocity_at t hR hX]
           exact M.contDiff_velocityClosedForm_inner t))
       = (1 / (2 : ℝ)) * M.mass * ⟪M.centerOfMassVelocity t, M.centerOfMassVelocity t⟫_ℝ
         + (1 / (2 : ℝ)) * (M.angularVelocity t ⬝ᵥ
           ((M.massDistribution t).inertiaTensorAbout (M.comTrajectory t) *ᵥ M.angularVelocity t)) := by
-  rw [← M.kineticEnergy_eq_integral_velocity t hR hX,
-    M.kineticEnergy_eq_translational_add_angularVelocity t h (hR t),
+  rw [← M.kineticEnergy_eq_integral_velocity_at t hR hX,
+    M.kineticEnergy_eq_translational_add_angularVelocity t h hR,
     RigidBody.dotProduct_inertiaTensorAbout_mulVec, M.massDistribution_rho_cmap]
 
 /-- **König's theorem** in the body frame. The total kinetic energy `M.kineticEnergy t`, formed from

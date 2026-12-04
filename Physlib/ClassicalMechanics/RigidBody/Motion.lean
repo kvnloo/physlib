@@ -285,12 +285,19 @@ lemma velocityClosedForm_val {d : ℕ} (M : RigidBodyMotion d) (t : Time) (y : S
   exact M.velocityClosedForm_apply t y i
 
 /-- For a differentiable motion the closed-form velocity is the honest point velocity. -/
+lemma velocityClosedForm_eq_velocity_at {d : ℕ} (M : RigidBodyMotion d) (t : Time)
+    (hR : DifferentiableAt ℝ (fun s => (M.orientation s).1) t)
+    (hX : DifferentiableAt ℝ M.comTrajectory t) (y : Space d) :
+    M.velocityClosedForm t y = M.velocity y t := by
+  ext i
+  rw [velocityClosedForm_apply, ← M.velocity_eq_deriv_orientation_at y t i hR hX]
+
+/-- For a differentiable motion the closed-form velocity is the honest point velocity. -/
 lemma velocityClosedForm_eq_velocity {d : ℕ} (M : RigidBodyMotion d) (t : Time)
     (hR : Differentiable ℝ (fun s => (M.orientation s).1))
     (hX : Differentiable ℝ M.comTrajectory) (y : Space d) :
-    M.velocityClosedForm t y = M.velocity y t := by
-  ext i
-  rw [velocityClosedForm_apply, ← M.velocity_eq_deriv_orientation y t i hR hX]
+    M.velocityClosedForm t y = M.velocity y t :=
+  M.velocityClosedForm_eq_velocity_at t (hR t) (hX t) y
 
 /-- The squared speed of a body point, in closed form, is a smooth function of the point. -/
 lemma contDiff_velocityClosedForm_inner {d : ℕ} (M : RigidBodyMotion d) (t : Time) :

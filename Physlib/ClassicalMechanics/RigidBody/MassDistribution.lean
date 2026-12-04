@@ -52,7 +52,11 @@ TODO "The definition of a rigid body is currently defined via linear maps
   from the space of smooth functions to ℝ. When possible, it should be change
   to *continuous* linear maps. "
 
-/-! ## A. Mass and moments of inertia -/
+/-!
+
+## A. Mass and moments of inertia
+
+-/
 
 /-- A rigid body defined by its mass distribution. -/
 structure RigidBody (d : ℕ) where
