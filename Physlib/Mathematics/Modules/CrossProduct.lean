@@ -44,4 +44,11 @@ lemma contDiff_cross_dotProduct_cross (ω : Fin 3 → ℝ) :
     Matrix.cons_val_one, Matrix.head_cons, Matrix.cons_val_two, Matrix.tail_cons]
   fun_prop
 
+/-- A component of the cross product of two fields with smooth components is smooth. -/
+lemma contDiff_cross_component {E : Type*} [NormedAddCommGroup E] [NormedSpace ℝ E]
+    {a b : E → Fin 3 → ℝ} {n : WithTop ℕ∞}
+    (ha : ∀ j, ContDiff ℝ n fun x => a x j) (hb : ∀ j, ContDiff ℝ n fun x => b x j)
+    (i : Fin 3) : ContDiff ℝ n fun x => (a x ⨯₃ b x) i := by
+  fin_cases i <;> exact ((ha _).mul (hb _)).sub ((ha _).mul (hb _))
+
 end Matrix

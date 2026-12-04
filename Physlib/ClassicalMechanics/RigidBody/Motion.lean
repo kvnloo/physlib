@@ -118,6 +118,13 @@ noncomputable def massDistribution {d : ℕ} (M : RigidBodyMotion d) (t : Time) 
       map_add' := fun f g => by rw [ContMDiffMap.add_comp, map_add]
       map_smul' := fun r f => by rw [ContMDiffMap.smul_comp, map_smul, RingHom.id_apply] }
 
+/-- Integrating in the instantaneous mass distribution is integration of the pulled-back
+integrand over the body-frame mass distribution. -/
+lemma massDistribution_rho_cmap {d : ℕ} (M : RigidBodyMotion d) (t : Time)
+    (f : Space d → ℝ) (hf : ContDiff ℝ ⊤ f) :
+    (M.massDistribution t).ρ (cmap f hf) =
+      M.ρ (cmap (fun y => f (M.displacement t y)) (hf.comp (M.displacement_contDiff t))) := rfl
+
 /-- The motion preserves the total mass: the mass distribution at any time `t` has the same total
 mass as the body. -/
 @[simp]
@@ -215,39 +222,40 @@ lemma velocity_of_orientation_const {d : ℕ} (M : RigidBodyMotion d) (y : Space
 
 /-- The velocity of a body point decomposes as `v = Ṙ (y − c) + V`: the rate of change of the
 orientation acting on the body-frame position, plus the centre-of-mass velocity. -/
+lemma velocity_eq_deriv_orientation_at {d : ℕ} (M : RigidBodyMotion d) (y : Space d) (t : Time)
+    (i : Fin d) (hR : DifferentiableAt ℝ (fun s => (M.orientation s).1) t)
+    (hX : DifferentiableAt ℝ M.comTrajectory t) :
+    M.velocity y t i
+      = (∂ₜ (fun s => (M.orientation s).1) t *ᵥ fun j => y j - M.centerOfMass j) i
+        + M.centerOfMassVelocity t i := by
+  have hentry (a b : Fin d) : DifferentiableAt ℝ (fun s => (M.orientation s).1 a b) t :=
+    (((Matrix.entryLinearMap ℝ ℝ a b).toContinuousLinearMap).differentiableAt).comp t hR
+  have hXcoord (k : Fin d) : DifferentiableAt ℝ (fun s => M.comTrajectory s k) t :=
+    (Space.eval_differentiable k).differentiableAt.comp t hX
+  have hsum (k : Fin d) :
+      DifferentiableAt ℝ (fun s => ∑ j, (M.orientation s).1 k j * (y j - M.centerOfMass j)) t :=
+    DifferentiableAt.fun_sum fun j _ => (hentry k j).mul_const (y j - M.centerOfMass j)
+  have hd : DifferentiableAt ℝ (fun s => M.displacement s y) t :=
+    Space.mk_differentiable.differentiableAt.comp t <| differentiableAt_pi.mpr fun k => by
+      exact (hsum k).add (hXcoord k)
+  rw [velocity_eq, Time.derivVec_space_at hd]
+  simp only [displacement_apply]
+  rw [Time.deriv_add _ _ (hsum i) (hXcoord i),
+    Time.deriv_fun_sum Finset.univ _ (fun j _ => (hentry i j).mul_const _),
+    ← Time.derivVec_space_at hX i, ← centerOfMassVelocity_eq]
+  congr 1
+  apply Finset.sum_congr rfl
+  intro j _
+  rw [Time.deriv_mul_const _ _ (hentry i j), Time.deriv_matrix_apply _ _ hR]
+
+/-- The velocity of a body point is `Ṙ (y − c) + V` for differentiable trajectories. -/
 lemma velocity_eq_deriv_orientation {d : ℕ} (M : RigidBodyMotion d) (y : Space d) (t : Time)
     (i : Fin d) (hR : Differentiable ℝ (fun s => (M.orientation s).1))
     (hX : Differentiable ℝ M.comTrajectory) :
     M.velocity y t i
       = (∂ₜ (fun s => (M.orientation s).1) t *ᵥ fun j => y j - M.centerOfMass j) i
-        + M.centerOfMassVelocity t i := by
-  have hentry : ∀ a b : Fin d, Differentiable ℝ (fun s => (M.orientation s).1 a b) := fun a b =>
-    ((Matrix.entryLinearMap ℝ ℝ a b).toContinuousLinearMap).differentiable.comp hR
-  have hXcoord : ∀ k : Fin d, Differentiable ℝ (fun s => M.comTrajectory s k) := fun k =>
-    (Space.eval_differentiable k).comp hX
-  have hd : Differentiable ℝ (fun s => M.displacement s y) := by
-    have hcoord : ∀ k : Fin d, Differentiable ℝ (fun s => M.displacement s y k) := by
-      intro k
-      simp only [displacement_apply]
-      exact (Differentiable.fun_sum
-        (fun j _ => (hentry k j).mul_const (y j - M.centerOfMass j))).add (hXcoord k)
-    exact Space.mk_differentiable.comp (differentiable_pi.mpr hcoord)
-  have hmv : (∂ₜ (fun s => (M.orientation s).1) t *ᵥ fun j => y j - M.centerOfMass j) i
-      = ∑ j, (∂ₜ (fun s => (M.orientation s).1) t) i j * (y j - M.centerOfMass j) := rfl
-  rw [M.velocity_apply y t i hd]
-  simp only [displacement_apply]
-  rw [Time.deriv_add (fun s => ∑ j, (M.orientation s).1 i j * (y j - M.centerOfMass j))
-      (fun s => M.comTrajectory s i)
-      ((Differentiable.fun_sum
-        fun j _ => (hentry i j).mul_const (y j - M.centerOfMass j)) t) ((hXcoord i) t),
-    Time.deriv_fun_sum Finset.univ
-      (fun j s => (M.orientation s).1 i j * (y j - M.centerOfMass j))
-      (fun j _ => ((hentry i j).mul_const (y j - M.centerOfMass j)) t),
-    Finset.sum_congr rfl (fun j (_ : j ∈ Finset.univ) =>
-      Time.deriv_mul_const (fun s => (M.orientation s).1 i j)
-        (y j - M.centerOfMass j) ((hentry i j) t))]
-  simp only [Time.deriv_matrix_apply (fun s => (M.orientation s).1) t (hR t)]
-  rw [hmv, ← Time.derivVec_space hX t i, ← centerOfMassVelocity_eq]
+        + M.centerOfMassVelocity t i :=
+  M.velocity_eq_deriv_orientation_at y t i (hR t) (hX t)
 
 /-- The closed form `Ṙ(t) (y − c) + V(t)` of the velocity of the body point `y` at time `t`.
 Unlike `velocity` — whose junk values on non-differentiable motions need not vary continuously
@@ -277,12 +285,19 @@ lemma velocityClosedForm_val {d : ℕ} (M : RigidBodyMotion d) (t : Time) (y : S
   exact M.velocityClosedForm_apply t y i
 
 /-- For a differentiable motion the closed-form velocity is the honest point velocity. -/
+lemma velocityClosedForm_eq_velocity_at {d : ℕ} (M : RigidBodyMotion d) (t : Time)
+    (hR : DifferentiableAt ℝ (fun s => (M.orientation s).1) t)
+    (hX : DifferentiableAt ℝ M.comTrajectory t) (y : Space d) :
+    M.velocityClosedForm t y = M.velocity y t := by
+  ext i
+  rw [velocityClosedForm_apply, ← M.velocity_eq_deriv_orientation_at y t i hR hX]
+
+/-- For a differentiable motion the closed-form velocity is the honest point velocity. -/
 lemma velocityClosedForm_eq_velocity {d : ℕ} (M : RigidBodyMotion d) (t : Time)
     (hR : Differentiable ℝ (fun s => (M.orientation s).1))
     (hX : Differentiable ℝ M.comTrajectory) (y : Space d) :
-    M.velocityClosedForm t y = M.velocity y t := by
-  ext i
-  rw [velocityClosedForm_apply, ← M.velocity_eq_deriv_orientation y t i hR hX]
+    M.velocityClosedForm t y = M.velocity y t :=
+  M.velocityClosedForm_eq_velocity_at t (hR t) (hX t) y
 
 /-- The squared speed of a body point, in closed form, is a smooth function of the point. -/
 lemma contDiff_velocityClosedForm_inner {d : ℕ} (M : RigidBodyMotion d) (t : Time) :
