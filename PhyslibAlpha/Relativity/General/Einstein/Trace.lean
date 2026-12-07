@@ -1,7 +1,7 @@
 /-
 Copyright (c) 2026 Alex Vergara Gil. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
-Authors: Alex Vergara Gil
+Authors: Alex Vergara Gil, Kevin Rajan
 -/
 module
 
@@ -27,10 +27,19 @@ is `-1` and the trace is `-R`.
 - `CoordinateMetric.sum_ginvComp_mul_einsteinComp_three` : in four dimensions the trace is `-R`.
 - `CoordinateMetric.sum_ginvComp_mul_einsteinComp_add` : the trace of `G_{σν} + Λ g_{σν}`, which
   adds `Λ (1 + d)` to the trace above.
+- `CoordinateMetric.sum_einsteinComp_mul_eq` : bilinear contraction
+  `G(k, k) = Ric(k, k) - (1/2) R g(k, k)`.
+- `CoordinateMetric.sum_einsteinComp_mul_eq_sum_ricciComp_mul_of_null` : `G(k, k) = Ric(k, k)`
+  for `g`-null vectors `k`.
+- `CoordinateMetric.sum_einsteinComp_add_mul_eq_sum_ricciComp_mul_of_null` : the cosmological
+  constant term `Λ g_{σν}` drops out of null contractions.
+- `CoordinateMetric.zero_le_sum_ricciComp_mul_of_null` : nonnegativity of `(G + Λ g)(k, k)`
+  implies the null convergence inequality `0 ≤ Ric(k, k)` for `g`-null `k`.
 
 ## iii. Table of contents
 
 - A. The trace of the Einstein tensor
+- B. Null contractions
 
 ## iv. References
 
@@ -121,6 +130,95 @@ lemma sum_ginvComp_mul_einsteinComp_three (C : CoordinateMetric 3) {x : SpaceTim
   have h := C.sum_ginvComp_mul_einsteinComp (d := 3) hdom
   norm_num at h
   exact h
+
+/-!
+
+## B. Null contractions
+
+Contracting `G_{σν} = Ric_{σν} - (1/2) R g_{σν}` twice with a `g`-null vector `k` kills both the
+Ricci-scalar term and any cosmological-constant term `Λ g_{σν}`, leaving `Ric_{σν} k^σ k^ν`.
+Under Einstein's equation this bridges the null / weak energy condition to the null convergence
+condition `Ric(k, k) ≥ 0`.
+
+-/
+
+/-- Contracting the Einstein components twice with any vector `k` splits as the Ricci contraction
+minus half the Ricci scalar times the metric contraction:
+`∑ σ ν, G_{σν} k^σ k^ν = (∑ σ ν, Ric_{σν} k^σ k^ν) - (1/2) R (∑ σ ν, g_{σν} k^σ k^ν)`. -/
+lemma sum_einsteinComp_mul_eq {d : ℕ} (C : CoordinateMetric d) (x : SpaceTime d)
+    (k : Fin 1 ⊕ Fin d → ℝ) :
+    (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        C.einsteinComp x σ ν * k σ * k ν) =
+      (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+          C.ricciComp x σ ν * k σ * k ν)
+        - (1 / 2) * C.ricciScalar x *
+          (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+            C.gComp x σ ν * k σ * k ν) := by
+  calc (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        C.einsteinComp x σ ν * k σ * k ν)
+      = ∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+          (C.ricciComp x σ ν * k σ * k ν
+            - ((1 / 2) * C.ricciScalar x) * (C.gComp x σ ν * k σ * k ν)) := by
+        refine Finset.sum_congr rfl fun σ _ => Finset.sum_congr rfl fun ν _ => ?_
+        rw [einsteinComp_def]
+        ring
+    _ = (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+            C.ricciComp x σ ν * k σ * k ν)
+          - ∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+            ((1 / 2) * C.ricciScalar x) * (C.gComp x σ ν * k σ * k ν) := by
+        simp only [Finset.sum_sub_distrib]
+    _ = (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+            C.ricciComp x σ ν * k σ * k ν)
+          - (1 / 2) * C.ricciScalar x *
+            (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+              C.gComp x σ ν * k σ * k ν) := by
+        simp only [Finset.mul_sum]
+
+/-- For a `g`-null vector `k` (`∑ σ ν, g_{σν} k^σ k^ν = 0`), the Einstein and Ricci contractions
+coincide: `∑ σ ν, G_{σν} k^σ k^ν = ∑ σ ν, Ric_{σν} k^σ k^ν`. -/
+lemma sum_einsteinComp_mul_eq_sum_ricciComp_mul_of_null {d : ℕ} (C : CoordinateMetric d)
+    (x : SpaceTime d) {k : Fin 1 ⊕ Fin d → ℝ}
+    (hk : (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d, C.gComp x σ ν * k σ * k ν) = 0) :
+    (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        C.einsteinComp x σ ν * k σ * k ν) =
+      ∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        C.ricciComp x σ ν * k σ * k ν := by
+  rw [C.sum_einsteinComp_mul_eq x k, hk, mul_zero, sub_zero]
+
+/-- Adding a cosmological-constant term `Λ g_{σν}` does not change the contraction of the Einstein
+tensor against a `g`-null vector `k`:
+`∑ σ ν, (G_{σν} + Λ g_{σν}) k^σ k^ν = ∑ σ ν, Ric_{σν} k^σ k^ν`. -/
+lemma sum_einsteinComp_add_mul_eq_sum_ricciComp_mul_of_null {d : ℕ} (C : CoordinateMetric d)
+    (x : SpaceTime d) (Λ : ℝ) {k : Fin 1 ⊕ Fin d → ℝ}
+    (hk : (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d, C.gComp x σ ν * k σ * k ν) = 0) :
+    (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        (C.einsteinComp x σ ν + Λ * C.gComp x σ ν) * k σ * k ν) =
+      ∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        C.ricciComp x σ ν * k σ * k ν := by
+  have hsplit : (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        (C.einsteinComp x σ ν + Λ * C.gComp x σ ν) * k σ * k ν) =
+      (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+          C.einsteinComp x σ ν * k σ * k ν)
+        + Λ * (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+            C.gComp x σ ν * k σ * k ν) := by
+    have hterm : ∀ σ ν : Fin 1 ⊕ Fin d,
+        (C.einsteinComp x σ ν + Λ * C.gComp x σ ν) * k σ * k ν =
+          C.einsteinComp x σ ν * k σ * k ν + Λ * (C.gComp x σ ν * k σ * k ν) := by
+      intro σ ν
+      ring
+    simp only [hterm, Finset.sum_add_distrib, Finset.mul_sum]
+  rw [hsplit, hk, mul_zero, add_zero, C.sum_einsteinComp_mul_eq_sum_ricciComp_mul_of_null x hk]
+
+/-- Null convergence inequality from the Einstein tensor (with optional cosmological constant `Λ`):
+if `0 ≤ (G_{σν} + Λ g_{σν}) k^σ k^ν` for a `g`-null vector `k`, then `0 ≤ Ric_{σν} k^σ k^ν`. -/
+lemma zero_le_sum_ricciComp_mul_of_null {d : ℕ} (C : CoordinateMetric d)
+    (x : SpaceTime d) (Λ : ℝ) {k : Fin 1 ⊕ Fin d → ℝ}
+    (hk : (∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d, C.gComp x σ ν * k σ * k ν) = 0)
+    (hG : 0 ≤ ∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        (C.einsteinComp x σ ν + Λ * C.gComp x σ ν) * k σ * k ν) :
+    0 ≤ ∑ σ : Fin 1 ⊕ Fin d, ∑ ν : Fin 1 ⊕ Fin d,
+        C.ricciComp x σ ν * k σ * k ν := by
+  rwa [C.sum_einsteinComp_add_mul_eq_sum_ricciComp_mul_of_null x Λ hk] at hG
 
 end CoordinateMetric
 
