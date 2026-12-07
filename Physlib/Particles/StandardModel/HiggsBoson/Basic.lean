@@ -9,6 +9,8 @@ public import Physlib.Particles.StandardModel.GaugeGroup.Unbroken
 public import Mathlib.RepresentationTheory.Stabilizer
 public import Mathlib.Geometry.Manifold.VectorBundle.ContMDiffSection
 import Mathlib.Analysis.InnerProductSpace.Calculus
+import Mathlib.Analysis.Calculus.LocalExtr.Rolle
+import Mathlib.Analysis.Calculus.Deriv.Slope
 /-!
 
 # The Higgs field
@@ -32,6 +34,8 @@ In this module we define the Higgs field and prove some basic properties.
 - `HiggsVec.toRealGroupElem_toSU2_apply_self`: The weak rotation to the neutral representative.
 - `HiggsVec.exists_contDiffOn_su2_rep_eq_iff_norm_sq_eq`: The squared norm determines the local
   weak gauge orbit of a nonzero Higgs doublet, at any order of differentiability.
+- `HiggsField.not_gauge_orbit_surject`: The Motzkin quartic shows that not every nonnegative
+  real-analytic function on `SpaceTime` is the squared norm of a `HiggsField`.
 
 ## iii. Table of contents
 
@@ -70,6 +74,7 @@ In this module we define the Higgs field and prove some basic properties.
     - C.4.4. Smoothness of the norm-squared
     - C.4.5. Norm-squared of constant Higgs fields
   - C.5. The action of the gauge group on Higgs fields
+    - C.5.1. Non-surjectivity of the norm-squared map
 
 ## iv. References
 
@@ -949,12 +954,311 @@ informal_definition gaugeAction where
   deps := [``gaugeTransformI]
   tag := "6V2NP"
 
-/-- For every smooth map `f` from `SpaceTime` to `ℝ` such that `f` is positive semidefinite, there
-exists a Higgs field `φ` such that `f = φ^† φ`.
+/-!
+
+#### C.5.1. Non-surjectivity of the norm-squared map
+
+The former informal lemma `gauge_orbit_surject` claimed that every nonnegative smooth real-valued
+function on `SpaceTime` is of the form `‖φ‖_H^2` for a `HiggsField` `φ`. This is false even for
+real-analytic nonnegative functions: the homogeneous Motzkin quartic
+`x²y² + y²z² + z²x² + t⁴ - 4xyzt` is nonnegative everywhere by AM-GM, yet cannot be written as a
+sum of squares of four `C^2` real functions (and hence not as `‖φ‖_H^2` for any `C^2` map
+`SpaceTime → HiggsVec`, in particular not for any `HiggsField`).
+
 -/
-informal_lemma gauge_orbit_surject where
-  deps := [``HiggsField, ``SpaceTime]
-  tag := "6V2OC"
+
+/-- The homogeneous Motzkin quartic `x²y² + y²z² + z²x² + t⁴ - 4xyzt` on `SpaceTime`, using the
+spatial coordinates `x, y, z` and time coordinate `t`. -/
+def motzkinQuartic (v : SpaceTime) : ℝ :=
+  (v (Sum.inr 0)) ^ 2 * (v (Sum.inr 1)) ^ 2 + (v (Sum.inr 1)) ^ 2 * (v (Sum.inr 2)) ^ 2 +
+    (v (Sum.inr 2)) ^ 2 * (v (Sum.inr 0)) ^ 2 + (v (Sum.inl 0)) ^ 4 -
+    4 * v (Sum.inr 0) * v (Sum.inr 1) * v (Sum.inr 2) * v (Sum.inl 0)
+
+/-- The Motzkin quartic on `SpaceTime` is everywhere nonnegative by AM-GM. -/
+lemma motzkinQuartic_nonneg (v : SpaceTime) : 0 ≤ motzkinQuartic v := by
+  unfold motzkinQuartic
+  set x := v (Sum.inr 0)
+  set y := v (Sum.inr 1)
+  set z := v (Sum.inr 2)
+  set t := v (Sum.inl 0)
+  have hxy : 2 * |x * y| * t ^ 2 ≤ x ^ 2 * y ^ 2 + t ^ 4 := by
+    have h1 : 0 ≤ (|x * y| - t ^ 2) ^ 2 := sq_nonneg _
+    have hsq : |x * y| ^ 2 = x ^ 2 * y ^ 2 := by rw [sq_abs]; ring
+    nlinarith
+  have hzz : 2 * |x * y| * z ^ 2 ≤ y ^ 2 * z ^ 2 + z ^ 2 * x ^ 2 := by
+    have h2 : 0 ≤ (|y * z| - |z * x|) ^ 2 := sq_nonneg _
+    have ha : |y * z| ^ 2 = y ^ 2 * z ^ 2 := by rw [sq_abs]; ring
+    have hb : |z * x| ^ 2 = z ^ 2 * x ^ 2 := by rw [sq_abs]; ring
+    have hc : |y * z| * |z * x| = |x * y| * z ^ 2 := by
+      rw [← abs_mul, show y * z * (z * x) = (x * y) * z ^ 2 by ring, abs_mul, abs_sq]
+    nlinarith
+  have hzt : 2 * |z| * |t| ≤ z ^ 2 + t ^ 2 := by
+    have h3 : 0 ≤ (|z| - |t|) ^ 2 := sq_nonneg _
+    have ha : |z| ^ 2 = z ^ 2 := sq_abs _
+    have hb : |t| ^ 2 = t ^ 2 := sq_abs _
+    nlinarith
+  have hprod : 4 * (|x * y| * (|z| * |t|)) ≤ 2 * |x * y| * (z ^ 2 + t ^ 2) := by
+    have hnn : 0 ≤ |x * y| := abs_nonneg _
+    nlinarith
+  have habs : x * y * z * t ≤ |x * y| * (|z| * |t|) := by
+    calc x * y * z * t = (x * y) * (z * t) := by ring
+      _ ≤ |(x * y) * (z * t)| := le_abs_self _
+      _ = |x * y| * (|z| * |t|) := by rw [abs_mul (x * y) (z * t), abs_mul z t]
+  linarith
+
+/-- The Motzkin quartic is real-analytic (`ContDiff ℝ ⊤`) on `SpaceTime`. -/
+lemma motzkinQuartic_contDiff : ContDiff ℝ ⊤ motzkinQuartic := by
+  unfold motzkinQuartic
+  fun_prop
+
+/-- The Motzkin quartic is a real-analytic manifold map on `SpaceTime`. -/
+lemma motzkinQuartic_contMDiff : ContMDiff 𝓘(ℝ, SpaceTime) 𝓘(ℝ, ℝ) ⊤ motzkinQuartic :=
+  motzkinQuartic_contDiff.contMDiff
+
+private lemma motzkinQuartic_smul (s : ℝ) (v : SpaceTime) :
+    motzkinQuartic (s • v) = s ^ 4 * motzkinQuartic v := by
+  unfold motzkinQuartic
+  simp only [Lorentz.Vector.apply_smul]
+  ring
+
+private lemma motzkinQuartic_zero : motzkinQuartic 0 = 0 := by
+  unfold motzkinQuartic
+  simp
+
+private lemma ray_val_zero_of_sq_le_motzkin {g : SpaceTime → ℝ}
+    (hbound : ∀ v, (g v) ^ 2 ≤ motzkinQuartic v) : g 0 = 0 := by
+  have hb0 : (g 0) ^ 2 ≤ 0 := by simpa [motzkinQuartic_zero] using hbound 0
+  exact sq_eq_zero_iff.mp (le_antisymm hb0 (sq_nonneg _))
+
+private lemma ray_deriv_zero_of_sq_le_motzkin {g : SpaceTime → ℝ} (hg : ContDiff ℝ 2 g)
+    (hbound : ∀ v, (g v) ^ 2 ≤ motzkinQuartic v) (v : SpaceTime) :
+    (fderiv ℝ g 0) v = 0 := by
+  let h : ℝ → ℝ := fun s => g (s • v)
+  have h0 : h 0 = 0 := by simpa [h] using ray_val_zero_of_sq_le_motzkin hbound
+  have hdiff1 : Differentiable ℝ g := hg.differentiable (by decide)
+  have hderiv0 : HasDerivAt h ((fderiv ℝ g 0) v) 0 := by
+    have hsm : HasDerivAt (fun t : ℝ => t • v) v 0 := by
+      simpa using (hasDerivAt_id (0 : ℝ)).smul_const v
+    have hcomp := (hdiff1 ((0 : ℝ) • v)).hasFDerivAt.comp_hasDerivAt 0 hsm
+    rw [zero_smul] at hcomp
+    exact hcomp
+  have hslope : Filter.Tendsto (fun s : ℝ => slope h 0 s) (nhdsWithin 0 {0}ᶜ) (nhds 0) := by
+    rw [Metric.tendsto_nhdsWithin_nhds]
+    intro ε hε
+    let C : ℝ := Real.sqrt (motzkinQuartic v) + 1
+    have hCpos : 0 < C := by positivity
+    refine ⟨ε / C, div_pos hε hCpos, fun s hs_ne hs_dist => ?_⟩
+    have hs0 : s ≠ 0 := Set.mem_compl_singleton_iff.mp hs_ne
+    have habs_s : |s| < ε / C := by simpa [Real.dist_eq] using hs_dist
+    have hsq : (h s) ^ 2 ≤ s ^ 4 * motzkinQuartic v := by
+      simpa [h, motzkinQuartic_smul] using hbound (s • v)
+    have hhs : |h s| ≤ s ^ 2 * Real.sqrt (motzkinQuartic v) := by
+      have hmnn : 0 ≤ motzkinQuartic v := motzkinQuartic_nonneg v
+      have h1 : |h s| ^ 2 ≤ (s ^ 2 * Real.sqrt (motzkinQuartic v)) ^ 2 := by
+        rw [sq_abs, mul_pow, Real.sq_sqrt hmnn]; nlinarith
+      have h2 : 0 ≤ s ^ 2 * Real.sqrt (motzkinQuartic v) := by positivity
+      nlinarith [abs_nonneg (h s)]
+    have hdiv : |slope h 0 s| ≤ |s| * Real.sqrt (motzkinQuartic v) := by
+      rw [slope_def_field, h0, sub_zero, sub_zero, abs_div, div_le_iff₀ (abs_pos.mpr hs0)]
+      calc |h s| ≤ s ^ 2 * Real.sqrt (motzkinQuartic v) := hhs
+        _ = |s| * Real.sqrt (motzkinQuartic v) * |s| := by rw [← sq_abs]; ring
+    have hlt : |s| * Real.sqrt (motzkinQuartic v) < ε := by
+      have hlt1 : |s| * C < ε := (lt_div_iff₀ hCpos).mp habs_s
+      have hsp : 0 < |s| := abs_pos.mpr hs0
+      nlinarith
+    rw [Real.dist_eq, sub_zero]
+    exact lt_of_le_of_lt hdiv hlt
+  exact tendsto_nhds_unique (hasDerivAt_iff_tendsto_slope.mp hderiv0) hslope
+
+private lemma ray_div_sq_tendsto_motzkin {g : SpaceTime → ℝ} (hg : ContDiff ℝ 2 g)
+    (hbound : ∀ v, (g v) ^ 2 ≤ motzkinQuartic v) (v : SpaceTime) :
+    Filter.Tendsto (fun s : ℝ => g (s • v) / s ^ 2) (nhdsWithin 0 (Set.Ioi 0))
+      (nhds ((1 / 2 : ℝ) * (fderiv ℝ (fderiv ℝ g) 0 v) v)) := by
+  let h : ℝ → ℝ := fun s => g (s • v)
+  let h' : ℝ → ℝ := fun s => (fderiv ℝ g (s • v)) v
+  let B := fderiv ℝ (fderiv ℝ g) 0
+  have h0 : h 0 = 0 := by simpa [h] using ray_val_zero_of_sq_le_motzkin hbound
+  have hderiv0_zero : h' 0 = 0 := by
+    simpa [h'] using ray_deriv_zero_of_sq_le_motzkin hg hbound v
+  have hdiff1 : Differentiable ℝ g := hg.differentiable (by decide)
+  have hdiff2 : Differentiable ℝ (fderiv ℝ g) :=
+    (hg.fderiv_right (m := 1) (by decide)).differentiable (by decide)
+  have hderiv : ∀ s : ℝ, HasDerivAt h (h' s) s := fun s =>
+    (hdiff1 (s • v)).hasFDerivAt.comp_hasDerivAt s (by simpa using (hasDerivAt_id s).smul_const v)
+  have hderiv2 : HasDerivAt h' ((B v) v) 0 := by
+    have hsm : HasDerivAt (fun t : ℝ => t • v) v 0 := by
+      simpa using (hasDerivAt_id (0 : ℝ)).smul_const v
+    have hfd0 : HasFDerivAt (fderiv ℝ g) B ((0 : ℝ) • v) := by
+      rw [zero_smul]; exact (hdiff2 0).hasFDerivAt
+    exact (ContinuousLinearMap.apply ℝ ℝ v).hasFDerivAt.comp_hasDerivAt 0
+      (hfd0.comp_hasDerivAt 0 hsm)
+  have hslope2 : Filter.Tendsto (fun c : ℝ => h' c / c) (nhdsWithin 0 {0}ᶜ) (nhds ((B v) v)) :=
+    (hasDerivAt_iff_tendsto_slope.mp hderiv2).congr fun c => by simp [slope_def_field, hderiv0_zero]
+  rw [Metric.tendsto_nhdsWithin_nhds] at hslope2 ⊢
+  intro ε hε
+  obtain ⟨δ, hδpos, hδ⟩ := hslope2 (2 * ε) (by linarith)
+  refine ⟨δ, hδpos, fun s hs_pos hs_dist => ?_⟩
+  let F : ℝ → ℝ := fun t => h s * t ^ 2 - s ^ 2 * h t
+  have hFcont : ContinuousOn F (Set.Icc 0 s) := by
+    have hcont_h : Continuous h :=
+      continuous_iff_continuousAt.mpr fun x => (hderiv x).continuousAt
+    exact ((continuous_const.mul (continuous_pow 2)).sub
+      (continuous_const.mul hcont_h)).continuousOn
+  have hFderiv : ∀ x ∈ Set.Ioo 0 s, HasDerivAt F (h s * (2 * x) - s ^ 2 * h' x) x := by
+    intro x _
+    have hsq : HasDerivAt (fun t : ℝ => t ^ 2) (2 * x) x := by
+      simpa using hasDerivAt_pow 2 x
+    exact (hsq.const_mul (h s)).sub ((hderiv x).const_mul (s ^ 2))
+  obtain ⟨c, hc_mem, hc_zero⟩ := exists_hasDerivAt_eq_zero hs_pos hFcont
+    (by simp only [F, h0]; ring) hFderiv
+  have hc0 : c ≠ 0 := ne_of_gt hc_mem.1
+  have hcs : |c| < δ := by
+    rw [abs_of_pos hc_mem.1]
+    exact lt_trans hc_mem.2 (by simpa [Real.dist_eq, abs_of_pos hs_pos] using hs_dist)
+  have hdist_c : dist (h' c / c) ((B v) v) < 2 * ε :=
+    hδ (Set.mem_compl_singleton_iff.mpr hc0) (by simpa [Real.dist_eq] using hcs)
+  have hratio : h s / s ^ 2 = (1 / 2 : ℝ) * (h' c / c) := by
+    have hs2ne : s ^ 2 ≠ 0 := pow_ne_zero 2 (ne_of_gt hs_pos)
+    have h2c : (2 : ℝ) * c ≠ 0 := mul_ne_zero two_ne_zero hc0
+    rw [div_eq_iff hs2ne, show (1 / 2 : ℝ) * (h' c / c) * s ^ 2 = (s ^ 2 * h' c) / (2 * c) by ring,
+      eq_div_iff h2c]
+    linarith
+  rw [show g (s • v) / s ^ 2 = h s / s ^ 2 from rfl, hratio, Real.dist_eq]
+  rw [Real.dist_eq] at hdist_c
+  calc |(1 / 2 : ℝ) * (h' c / c) - 1 / 2 * (B v) v|
+      = (1 / 2 : ℝ) * |h' c / c - (B v) v| := by
+        rw [show (1 / 2 : ℝ) * (h' c / c) - 1 / 2 * (B v) v =
+          (1 / 2 : ℝ) * (h' c / c - (B v) v) by ring, abs_mul, abs_of_pos (by norm_num)]
+    _ < ε := by linarith
+
+private lemma quadratic_cross_eq_zero_of_sum_eq_motzkin
+    (B : Fin 4 → SpaceTime →L[ℝ] SpaceTime →L[ℝ] ℝ)
+    (hsum : ∀ v : SpaceTime, motzkinQuartic v = ∑ j : Fin 4, ((1 / 2 : ℝ) * (B j v) v) ^ 2)
+    (i : Fin 3) (j : Fin 4) :
+    (B j (Lorentz.Vector.basis (Sum.inr i))) (Lorentz.Vector.basis (Sum.inl 0)) +
+      (B j (Lorentz.Vector.basis (Sum.inl 0))) (Lorentz.Vector.basis (Sum.inr i)) = 0 := by
+  let q : Fin 4 → SpaceTime → ℝ := fun k v => (1 / 2 : ℝ) * (B k v) v
+  let ei : SpaceTime := Lorentz.Vector.basis (Sum.inr i)
+  let et : SpaceTime := Lorentz.Vector.basis (Sum.inl 0)
+  let m : Fin 4 → ℝ := fun k => (1 / 2 : ℝ) * ((B k ei) et + (B k et) ei)
+  have hm_ei : motzkinQuartic ei = 0 := by
+    fin_cases i <;> simp [motzkinQuartic, ei, Lorentz.Vector.basis_apply]
+  have hm_et : motzkinQuartic et = 1 := by
+    simp [motzkinQuartic, et, Lorentz.Vector.basis_apply]
+  have hm_plus : motzkinQuartic (ei + et) = 1 := by
+    fin_cases i <;> simp [motzkinQuartic, ei, et, Lorentz.Vector.basis_apply]
+  have hm_minus : motzkinQuartic (ei - et) = 1 := by
+    fin_cases i <;> (simp [motzkinQuartic, ei, et, Lorentz.Vector.basis_apply]; norm_num)
+  have hq_ei : ∀ k : Fin 4, q k ei = 0 := fun k => by
+    have hs : ∑ l : Fin 4, (q l ei) ^ 2 = 0 := by simpa [q, hm_ei] using (hsum ei).symm
+    have hle := Finset.single_le_sum (fun l _ => sq_nonneg (q l ei)) (Finset.mem_univ k)
+    exact sq_eq_zero_iff.mp (le_antisymm (by linarith) (sq_nonneg _))
+  have hcomb : ∀ k : Fin 4, (q k (ei + et)) ^ 2 + (q k (ei - et)) ^ 2 =
+      2 * (q k et) ^ 2 + 2 * (m k) ^ 2 := fun k => by
+    have hadd : q k (ei + et) = q k ei + q k et + m k := by
+      simp only [q, m, map_add, add_apply]; ring
+    have hsub : q k (ei - et) = q k ei + q k et - m k := by
+      simp only [q, m, map_sub, sub_apply]; ring
+    rw [hadd, hsub, hq_ei k]; ring
+  have hsum_m : ∑ k : Fin 4, (m k) ^ 2 = 0 := by
+    have heq := Finset.sum_congr rfl fun k (_ : k ∈ Finset.univ) => hcomb k
+    rw [Finset.sum_add_distrib, ← hsum, ← hsum, Finset.sum_add_distrib, ← Finset.mul_sum,
+      ← Finset.mul_sum, ← hsum, hm_plus, hm_minus, hm_et] at heq
+    linarith
+  have hle := Finset.single_le_sum (fun k _ => sq_nonneg (m k)) (Finset.mem_univ j)
+  have hmj : m j = 0 := sq_eq_zero_iff.mp (le_antisymm (by linarith) (sq_nonneg _))
+  dsimp [m] at hmj
+  linarith
+
+private lemma quadratic_sum_ne_motzkinQuartic
+    (B : Fin 4 → SpaceTime →L[ℝ] SpaceTime →L[ℝ] ℝ)
+    (hsum : ∀ v : SpaceTime, motzkinQuartic v = ∑ j : Fin 4, ((1 / 2 : ℝ) * (B j v) v) ^ 2) :
+    False := by
+  let e : Fin 3 → SpaceTime := fun i => Lorentz.Vector.basis (Sum.inr i)
+  let et : SpaceTime := Lorentz.Vector.basis (Sum.inl 0)
+  let u : SpaceTime := e 0 + e 1 + e 2
+  have hq_even : ∀ j : Fin 4,
+      (1 / 2 : ℝ) * (B j (u + et)) (u + et) = (1 / 2 : ℝ) * (B j (u - et)) (u - et) := by
+    intro j
+    have h0 := quadratic_cross_eq_zero_of_sum_eq_motzkin B hsum 0 j
+    have h1 := quadratic_cross_eq_zero_of_sum_eq_motzkin B hsum 1 j
+    have h2 := quadratic_cross_eq_zero_of_sum_eq_motzkin B hsum 2 j
+    have hu : (B j u) et + (B j et) u = 0 := by
+      simp only [u, e, et, map_add, add_apply]
+      linarith
+    simp only [map_add, map_sub, add_apply, sub_apply]
+    linarith
+  have hmeq : motzkinQuartic (u + et) = motzkinQuartic (u - et) := by
+    rw [hsum, hsum]
+    refine Finset.sum_congr rfl fun j _ => by rw [hq_even j]
+  have hp : motzkinQuartic (u + et) = 0 := by
+    simp [motzkinQuartic, u, e, et, Lorentz.Vector.basis_apply]; norm_num
+  have hm : motzkinQuartic (u - et) = 8 := by
+    simp [motzkinQuartic, u, e, et, Lorentz.Vector.basis_apply]; norm_num
+  linarith
+
+/-- No `C^2` map `φ : SpaceTime → HiggsVec` has pointwise squared norm equal to the Motzkin
+quartic. -/
+lemma not_exists_contDiff_two_norm_sq_eq_motzkinQuartic :
+    ¬ ∃ φ : SpaceTime → HiggsVec, ContDiff ℝ 2 φ ∧ ∀ x, ‖φ x‖ ^ 2 = motzkinQuartic x := by
+  rintro ⟨φ, hφ, hEq⟩
+  let g : Fin 4 → SpaceTime → ℝ := fun j v =>
+    match j with
+    | ⟨0, _⟩ => (φ v 0).re
+    | ⟨1, _⟩ => (φ v 0).im
+    | ⟨2, _⟩ => (φ v 1).re
+    | ⟨3, _⟩ => (φ v 1).im
+  have hg_cd : ∀ j : Fin 4, ContDiff ℝ 2 (g j) := fun j => by
+    have h0 : ContDiff ℝ 2 (fun v => φ v 0) := (contDiff_piLp 2).mp hφ 0
+    have h1 : ContDiff ℝ 2 (fun v => φ v 1) := (contDiff_piLp 2).mp hφ 1
+    fin_cases j
+    · exact Complex.reCLM.contDiff.comp h0
+    · exact Complex.imCLM.contDiff.comp h0
+    · exact Complex.reCLM.contDiff.comp h1
+    · exact Complex.imCLM.contDiff.comp h1
+  have hdecomp : ∀ v, motzkinQuartic v = ∑ j : Fin 4, (g j v) ^ 2 := fun v => by
+    rw [← hEq v, EuclideanSpace.norm_sq_eq, Fin.sum_univ_two, Complex.sq_norm, Complex.sq_norm,
+      Complex.normSq_apply, Complex.normSq_apply, Fin.sum_univ_four]
+    simp [g, sq]
+    ring
+  have hbound : ∀ j v, (g j v) ^ 2 ≤ motzkinQuartic v := fun j v => by
+    rw [hdecomp v]
+    exact Finset.single_le_sum (fun k _ => sq_nonneg (g k v)) (Finset.mem_univ j)
+  let B : Fin 4 → SpaceTime →L[ℝ] SpaceTime →L[ℝ] ℝ := fun j => fderiv ℝ (fderiv ℝ (g j)) 0
+  have hsum_q : ∀ v, motzkinQuartic v = ∑ j : Fin 4, ((1 / 2 : ℝ) * (B j v) v) ^ 2 := fun v => by
+    have hlim : Filter.Tendsto (fun s : ℝ => ∑ j : Fin 4, (g j (s • v) / s ^ 2) ^ 2)
+        (nhdsWithin 0 (Set.Ioi 0))
+        (nhds (∑ j : Fin 4, ((1 / 2 : ℝ) * (B j v) v) ^ 2)) :=
+      tendsto_finsetSum _ fun j _ => (ray_div_sq_tendsto_motzkin (hg_cd j) (hbound j) v).pow 2
+    have hconst : Filter.Tendsto (fun s : ℝ => ∑ j : Fin 4, (g j (s • v) / s ^ 2) ^ 2)
+        (nhdsWithin 0 (Set.Ioi 0)) (nhds (motzkinQuartic v)) := by
+      refine tendsto_const_nhds.congr' ?_
+      filter_upwards [self_mem_nhdsWithin] with s hs
+      have hsne : s ^ 4 ≠ 0 := pow_ne_zero 4 (ne_of_gt hs)
+      have h2 : ∑ j : Fin 4, (g j (s • v) / s ^ 2) ^ 2 =
+          (∑ j : Fin 4, (g j (s • v)) ^ 2) / s ^ 4 := by
+        rw [Finset.sum_div]
+        exact Finset.sum_congr rfl fun j _ => by rw [div_pow]; ring_nf
+      rw [h2, ← hdecomp (s • v), motzkinQuartic_smul, mul_div_cancel_left₀ _ hsne]
+    exact tendsto_nhds_unique hconst hlim
+  exact quadratic_sum_ne_motzkinQuartic B hsum_q
+
+/-- No `HiggsField` has pointwise squared norm equal to `motzkinQuartic`. -/
+lemma not_exists_normSq_eq_motzkinQuartic :
+    ¬ ∃ φ : HiggsField, φ.normSq = motzkinQuartic := by
+  rintro ⟨φ, hφ⟩
+  refine not_exists_contDiff_two_norm_sq_eq_motzkinQuartic ⟨φ, φ.contDiff.of_le (by simp), ?_⟩
+  intro x
+  exact congrFun hφ x
+
+/-- Disproof of the former informal lemma `gauge_orbit_surject`: not every nonnegative
+real-analytic (and hence smooth) function `f : SpaceTime → ℝ` equals `‖φ‖_H^2` for a
+`HiggsField` `φ`. -/
+lemma not_gauge_orbit_surject :
+    ¬ ∀ f : SpaceTime → ℝ, ContMDiff 𝓘(ℝ, SpaceTime) 𝓘(ℝ, ℝ) ⊤ f → (∀ x, 0 ≤ f x) →
+      ∃ φ : HiggsField, φ.normSq = f := fun h =>
+  not_exists_normSq_eq_motzkinQuartic
+    (h motzkinQuartic motzkinQuartic_contMDiff motzkinQuartic_nonneg)
 
 end HiggsField
 
