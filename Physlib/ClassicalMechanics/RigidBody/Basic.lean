@@ -8,6 +8,7 @@ module
 public import Physlib.SpaceAndTime.Space.SmoothFunctions
 public import Physlib.Meta.Informal.Basic
 public import Mathlib.Geometry.Manifold.Algebra.SmoothFunctions
+public import Mathlib.Analysis.Matrix.Spectrum
 /-!
 
 # Rigid bodies
@@ -165,6 +166,255 @@ lemma inertiaTensor_eq_centerOfMass_add_pointMass {d : ℕ} (R : RigidBody d) (h
         - Matrix.vecMulVec ⇑R.centerOfMass ⇑R.centerOfMass) := by
   simpa using R.inertiaTensorAbout_eq_centerOfMass_add_pointMass h 0
 
+/-- The inertia tensor about any point is real symmetric (Hermitian). -/
+lemma inertiaTensorAbout_isHermitian {d : ℕ} (R : RigidBody d) (p : Space d) :
+    (R.inertiaTensorAbout p).IsHermitian := by
+  ext i j
+  simp [Matrix.conjTranspose_apply, R.inertiaTensorAbout_symmetric]
+
+/-- The inertia tensor about the origin is real symmetric (Hermitian). -/
+lemma inertiaTensor_isHermitian {d : ℕ} (R : RigidBody d) :
+    R.inertiaTensor.IsHermitian := by
+  simpa using R.inertiaTensorAbout_isHermitian 0
+
+private lemma inertiaTensorAbout_quad_integrand {d : ℕ} (p y : Space d) (u : Fin d → ℝ) :
+    ∑ i : Fin d, ∑ j : Fin d, u i * u j * ((if i = j then 1 else 0) *
+      ∑ k : Fin d, (y k - p k) ^ 2 - (y i - p i) * (y j - p j)) =
+      (∑ k : Fin d, (y k - p k) ^ 2) * (∑ k : Fin d, u k ^ 2)
+        - (∑ k : Fin d, (y k - p k) * u k) ^ 2 := by
+  have hsub (i j : Fin d) :
+      u i * u j * ((if i = j then 1 else 0) * ∑ k : Fin d, (y k - p k) ^ 2
+        - (y i - p i) * (y j - p j)) =
+      u i * u j * ((if i = j then 1 else 0) * ∑ k : Fin d, (y k - p k) ^ 2)
+        - u i * u j * ((y i - p i) * (y j - p j)) := mul_sub _ _ _
+  simp_rw [hsub, Finset.sum_sub_distrib]
+  congr 1
+  · trans ∑ i : Fin d, u i ^ 2 * ∑ k : Fin d, (y k - p k) ^ 2
+    · refine Finset.sum_congr rfl fun i _ => ?_
+      rw [Finset.sum_eq_single i]
+      · simp [pow_two]
+      · intro j _ hji
+        simp [Ne.symm hji]
+      · intro hi
+        exact absurd (Finset.mem_univ i) hi
+    · rw [← Finset.sum_mul, mul_comm]
+  · symm
+    rw [pow_two, Finset.sum_mul]
+    calc ∑ i : Fin d, (y i - p i) * u i * ∑ j : Fin d, (y j - p j) * u j
+        = ∑ i : Fin d, ∑ j : Fin d, (y i - p i) * u i * ((y j - p j) * u j) :=
+          Finset.sum_congr rfl fun i _ => Finset.mul_sum _ _ _
+      _ = ∑ i : Fin d, ∑ j : Fin d, u i * u j * ((y i - p i) * (y j - p j)) :=
+          Finset.sum_congr rfl fun i _ => Finset.sum_congr rfl fun j _ => by ring
+
+/-- The quadratic form of the inertia tensor about `p` evaluated on `u` equals the mass integral
+of `|y - p|² |u|² - ⟨y - p, u⟩²`. -/
+lemma dotProduct_inertiaTensorAbout_mulVec {d : ℕ} (R : RigidBody d) (p : Space d)
+    (u : Fin d → ℝ) :
+    u ⬝ᵥ (R.inertiaTensorAbout p).mulVec u =
+      R.ρ (cmap (fun y => (∑ k : Fin d, (y k - p k) ^ 2) * (∑ k : Fin d, u k ^ 2)
+        - (∑ k : Fin d, (y k - p k) * u k) ^ 2) (by fun_prop)) := by
+  have hrow (i : Fin d) :
+      u i * ((R.inertiaTensorAbout p).mulVec u i) =
+      R.ρ (∑ j : Fin d, (u i * u j) • cmap (fun y => (if i = j then 1 else 0) *
+        ∑ k : Fin d, (y k - p k) ^ 2 - (y i - p i) * (y j - p j)) (by fun_prop)) := by
+    simp only [Matrix.mulVec, dotProduct, inertiaTensorAbout_apply, Finset.mul_sum, map_sum]
+    refine Finset.sum_congr rfl fun j _ => ?_
+    rw [map_smul, smul_eq_mul]
+    ring
+  calc u ⬝ᵥ (R.inertiaTensorAbout p).mulVec u
+      = ∑ i : Fin d, u i * ((R.inertiaTensorAbout p).mulVec u i) := rfl
+    _ = ∑ i : Fin d, R.ρ (∑ j : Fin d, (u i * u j) • cmap (fun y => (if i = j then 1 else 0) *
+          ∑ k : Fin d, (y k - p k) ^ 2 - (y i - p i) * (y j - p j)) (by fun_prop)) :=
+        Finset.sum_congr rfl fun i _ => hrow i
+    _ = R.ρ (∑ i : Fin d, ∑ j : Fin d, (u i * u j) • cmap (fun y => (if i = j then 1 else 0) *
+          ∑ k : Fin d, (y k - p k) ^ 2 - (y i - p i) * (y j - p j)) (by fun_prop)) :=
+        (map_sum R.ρ _ _).symm
+    _ = _ := by
+        congr 1
+        ext y
+        rw [cmap_apply, ← ContMDiffMap.coeFnAddMonoidHom_apply, map_sum, Finset.sum_apply]
+        refine (Finset.sum_congr rfl fun i _ => ?_).trans (inertiaTensorAbout_quad_integrand p y u)
+        rw [ContMDiffMap.coeFnAddMonoidHom_apply, ← ContMDiffMap.coeFnAddMonoidHom_apply,
+          map_sum, Finset.sum_apply]
+        refine Finset.sum_congr rfl fun j _ => ?_
+        simp [ContMDiffMap.coe_smul, cmap_apply, smul_eq_mul]
+
+/-- When the mass distribution `ρ` is nonnegative on nonnegative smooth functions, the inertia
+tensor about any point is positive semidefinite. -/
+lemma dotProduct_inertiaTensorAbout_mulVec_nonneg {d : ℕ} (R : RigidBody d)
+    (hρ : ∀ f : C^⊤⟮𝓘(ℝ, Space d), Space d; 𝓘(ℝ, ℝ), ℝ⟯, (∀ x, 0 ≤ f x) → 0 ≤ R.ρ f)
+    (p : Space d) (u : Fin d → ℝ) :
+    0 ≤ u ⬝ᵥ (R.inertiaTensorAbout p).mulVec u := by
+  rw [R.dotProduct_inertiaTensorAbout_mulVec]
+  apply hρ
+  intro x
+  simp only [cmap_apply]
+  have hcs := Finset.sum_mul_sq_le_sq_mul_sq Finset.univ (fun k : Fin d => x k - p k) u
+  linarith
+
+private lemma parseval_fin3 (e : OrthonormalBasis (Fin 3) ℝ (EuclideanSpace ℝ (Fin 3)))
+    (a b c : Fin 3) (hab : a ≠ b) (hbc : b ≠ c) (hca : c ≠ a) (v : Fin 3 → ℝ) :
+    ∑ k : Fin 3, v k ^ 2 =
+      (∑ k : Fin 3, v k * (e a).ofLp k) ^ 2 +
+      (∑ k : Fin 3, v k * (e b).ofLp k) ^ 2 +
+      (∑ k : Fin 3, v k * (e c).ofLp k) ^ 2 := by
+  let w : EuclideanSpace ℝ (Fin 3) := WithLp.toLp 2 v
+  have hsum := e.sum_sq_inner_right w
+  have hnorm : ‖w‖ ^ 2 = ∑ k : Fin 3, v k ^ 2 := by
+    rw [EuclideanSpace.norm_sq_eq]
+    simp [w]
+  have hinner (i : Fin 3) : inner ℝ (e i) w = ∑ k : Fin 3, v k * (e i).ofLp k := by
+    rw [EuclideanSpace.inner_eq_star_dotProduct]
+    simp [dotProduct, w]
+  have huniv : (Finset.univ : Finset (Fin 3)) = {a, b, c} := by
+    ext x
+    fin_cases a <;> fin_cases b <;> fin_cases c <;> fin_cases x <;> simp_all
+  rw [← hnorm, ← hsum]
+  conv_lhs => rw [huniv]
+  rw [Finset.sum_insert, Finset.sum_insert, Finset.sum_singleton]
+  · simp only [hinner]
+    ring
+  · simp [hbc]
+  · simp [hab, hca.symm]
+
+private lemma unit_sum_sq (e : OrthonormalBasis (Fin 3) ℝ (EuclideanSpace ℝ (Fin 3))) (i : Fin 3) :
+    ∑ k : Fin 3, (e i).ofLp k ^ 2 = 1 := by
+  have h1 : ‖e i‖ ^ 2 = 1 := by rw [e.orthonormal.1 i]; norm_num
+  rw [EuclideanSpace.norm_sq_eq] at h1
+  simpa using h1
+
+/-- For a three-dimensional rigid body with a nonnegative mass distribution, the moment of inertia
+about any axis of an orthonormal frame cannot exceed the sum of the moments about the other two
+axes. -/
+lemma momentOfInertiaAbout_le_add_of_nonneg (R : RigidBody 3)
+    (hρ : ∀ f : C^⊤⟮𝓘(ℝ, Space 3), Space 3; 𝓘(ℝ, ℝ), ℝ⟯, (∀ x, 0 ≤ f x) → 0 ≤ R.ρ f)
+    (p : Space 3) (e : OrthonormalBasis (Fin 3) ℝ (EuclideanSpace ℝ (Fin 3)))
+    (a b c : Fin 3) (hab : a ≠ b) (hbc : b ≠ c) (hca : c ≠ a) :
+    (e a).ofLp ⬝ᵥ (R.inertiaTensorAbout p).mulVec (e a).ofLp ≤
+      (e b).ofLp ⬝ᵥ (R.inertiaTensorAbout p).mulVec (e b).ofLp +
+      (e c).ofLp ⬝ᵥ (R.inertiaTensorAbout p).mulVec (e c).ofLp := by
+  have hdiff :
+      (e b).ofLp ⬝ᵥ (R.inertiaTensorAbout p).mulVec (e b).ofLp +
+      (e c).ofLp ⬝ᵥ (R.inertiaTensorAbout p).mulVec (e c).ofLp -
+      (e a).ofLp ⬝ᵥ (R.inertiaTensorAbout p).mulVec (e a).ofLp =
+      R.ρ (cmap (fun y => 2 * (∑ k : Fin 3, (y k - p k) * (e a).ofLp k) ^ 2) (by fun_prop)) := by
+    simp only [R.dotProduct_inertiaTensorAbout_mulVec, ← map_add, ← map_sub]
+    congr 1
+    ext y
+    simp only [cmap_apply, ContMDiffMap.coe_add, ContMDiffMap.coe_sub, Pi.add_apply, Pi.sub_apply,
+      unit_sum_sq e a, unit_sum_sq e b, unit_sum_sq e c, mul_one]
+    have hp := parseval_fin3 e a b c hab hbc hca (fun k => y k - p k)
+    linarith
+  have hnn :
+      0 ≤ R.ρ (cmap (fun y => 2 * (∑ k : Fin 3, (y k - p k) * (e a).ofLp k) ^ 2) (by fun_prop)) :=
+    hρ _ fun _ => by simp only [cmap_apply]; positivity
+  linarith
+
+/-- Each eigenvalue of `R.inertiaTensorAbout p` equals the quadratic form of the inertia tensor
+evaluated on the corresponding unit eigenvector. -/
+lemma eigenvalues_inertiaTensorAbout_eq_quadratic {d : ℕ} (R : RigidBody d) (p : Space d)
+    (i : Fin d) :
+    (R.inertiaTensorAbout_isHermitian p).eigenvalues i =
+      ((R.inertiaTensorAbout_isHermitian p).eigenvectorBasis i).ofLp ⬝ᵥ
+        (R.inertiaTensorAbout p).mulVec
+          ((R.inertiaTensorAbout_isHermitian p).eigenvectorBasis i).ofLp := by
+  set hA := R.inertiaTensorAbout_isHermitian p
+  rw [hA.mulVec_eigenvectorBasis i, dotProduct_smul, smul_eq_mul]
+  have hdot : (hA.eigenvectorBasis i).ofLp ⬝ᵥ (hA.eigenvectorBasis i).ofLp = 1 := by
+    have h1 : ‖hA.eigenvectorBasis i‖ ^ 2 = 1 := by
+      rw [hA.eigenvectorBasis.orthonormal.1 i]; norm_num
+    rw [EuclideanSpace.norm_sq_eq] at h1
+    simpa [dotProduct, pow_two] using h1
+  rw [hdot, mul_one]
+
+/-- When the mass distribution `ρ` is nonnegative on nonnegative smooth functions, every principal
+moment of inertia about any point is nonnegative. -/
+lemma principalMoments_nonneg {d : ℕ} (R : RigidBody d)
+    (hρ : ∀ f : C^⊤⟮𝓘(ℝ, Space d), Space d; 𝓘(ℝ, ℝ), ℝ⟯, (∀ x, 0 ≤ f x) → 0 ≤ R.ρ f)
+    (p : Space d) (i : Fin d) :
+    0 ≤ (R.inertiaTensorAbout_isHermitian p).eigenvalues i := by
+  rw [R.eigenvalues_inertiaTensorAbout_eq_quadratic]
+  exact R.dotProduct_inertiaTensorAbout_mulVec_nonneg hρ p _
+
+/-- Triangle inequality for principal moments of inertia: for a three-dimensional rigid body whose
+mass distribution `ρ` is nonnegative on nonnegative smooth functions, no principal moment of inertia
+about any point `p` can exceed the sum of the other two. -/
+lemma principalMoments_le_add (R : RigidBody 3)
+    (hρ : ∀ f : C^⊤⟮𝓘(ℝ, Space 3), Space 3; 𝓘(ℝ, ℝ), ℝ⟯, (∀ x, 0 ≤ f x) → 0 ≤ R.ρ f)
+    (p : Space 3) (a b c : Fin 3) (hab : a ≠ b) (hbc : b ≠ c) (hca : c ≠ a) :
+    (R.inertiaTensorAbout_isHermitian p).eigenvalues a ≤
+      (R.inertiaTensorAbout_isHermitian p).eigenvalues b +
+      (R.inertiaTensorAbout_isHermitian p).eigenvalues c := by
+  simp only [R.eigenvalues_inertiaTensorAbout_eq_quadratic]
+  exact R.momentOfInertiaAbout_le_add_of_nonneg hρ p
+    (R.inertiaTensorAbout_isHermitian p).eigenvectorBasis a b c hab hbc hca
+
+/-- A signed three-dimensional rigid body with mass distribution `ρ(f) = 2 f(0) - f(e₀)`. It has
+total mass `1` and diagonal inertia tensors `diag(0, -1, -1)` about the origin and
+`diag(0, -2, -2)` about its centre of mass `-e₀`, demonstrating that the principal-moments triangle
+inequality fails without a positivity assumption on `ρ`. -/
+noncomputable def signedCounterexampleBody : RigidBody 3 where
+  ρ :=
+    { toFun := fun f => 2 * f 0 - f (Space.basis 0)
+      map_add' := fun f g => by simp; ring
+      map_smul' := fun c f => by simp; ring }
+
+lemma signedCounterexampleBody_mass : signedCounterexampleBody.mass = 1 := by
+  change 2 * (1 : ℝ) - 1 = 1
+  norm_num
+
+lemma signedCounterexampleBody_centerOfMass :
+    signedCounterexampleBody.centerOfMass = -Space.basis 0 := by
+  ext i
+  change (1 / signedCounterexampleBody.mass) •
+    (2 * (0 : Space 3) i - (Space.basis 0 : Space 3) i) = -(Space.basis 0 : Space 3) i
+  rw [signedCounterexampleBody_mass]
+  simp
+
+lemma signedCounterexampleBody_inertiaTensor :
+    signedCounterexampleBody.inertiaTensor = Matrix.diagonal ![0, -1, -1] := by
+  ext i j
+  change 2 * ((if i = j then (1 : ℝ) else 0) * ∑ k : Fin 3, ((0 : Space 3) k) ^ 2 -
+      (0 : Space 3) i * (0 : Space 3) j) -
+    ((if i = j then (1 : ℝ) else 0) * ∑ k : Fin 3, ((Space.basis 0 : Space 3) k) ^ 2 -
+      (Space.basis 0 : Space 3) i * (Space.basis 0 : Space 3) j) =
+    Matrix.diagonal ![0, -1, -1] i j
+  fin_cases i <;> fin_cases j <;> simp [Space.basis_apply]
+
+lemma signedCounterexampleBody_inertiaTensorAbout_centerOfMass :
+    signedCounterexampleBody.inertiaTensorAbout signedCounterexampleBody.centerOfMass =
+      Matrix.diagonal ![0, -2, -2] := by
+  rw [signedCounterexampleBody_centerOfMass]
+  ext i j
+  change 2 * ((if i = j then (1 : ℝ) else 0) *
+      ∑ k : Fin 3, ((0 : Space 3) k - (-Space.basis 0 : Space 3) k) ^ 2 -
+      ((0 : Space 3) i - (-Space.basis 0 : Space 3) i) *
+      ((0 : Space 3) j - (-Space.basis 0 : Space 3) j)) -
+    ((if i = j then (1 : ℝ) else 0) *
+      ∑ k : Fin 3, ((Space.basis 0 : Space 3) k - (-Space.basis 0 : Space 3) k) ^ 2 -
+      ((Space.basis 0 : Space 3) i - (-Space.basis 0 : Space 3) i) *
+      ((Space.basis 0 : Space 3) j - (-Space.basis 0 : Space 3) j)) =
+    Matrix.diagonal ![0, -2, -2] i j
+  fin_cases i <;> fin_cases j <;> simp [Fin.sum_univ_three, Space.basis_apply] <;> norm_num
+
+/-- Without a positivity hypothesis on `RigidBody.ρ`, the principal-moments triangle inequality
+fails even for a unit-mass rigid body, both about the origin and about its centre of mass. -/
+lemma exists_rigidBody_violating_principalMoments_bound :
+    ∃ R : RigidBody 3, R.mass = 1 ∧
+      R.inertiaTensor = Matrix.diagonal ![0, -1, -1] ∧
+      ¬ (R.inertiaTensor 0 0 ≤ R.inertiaTensor 1 1 + R.inertiaTensor 2 2) ∧
+      R.inertiaTensorAbout R.centerOfMass = Matrix.diagonal ![0, -2, -2] ∧
+      ¬ (R.inertiaTensorAbout R.centerOfMass 0 0 ≤
+          R.inertiaTensorAbout R.centerOfMass 1 1 +
+          R.inertiaTensorAbout R.centerOfMass 2 2) := by
+  refine ⟨signedCounterexampleBody, signedCounterexampleBody_mass,
+    signedCounterexampleBody_inertiaTensor, ?_,
+    signedCounterexampleBody_inertiaTensorAbout_centerOfMass, ?_⟩
+  · rw [signedCounterexampleBody_inertiaTensor]
+    norm_num
+  · rw [signedCounterexampleBody_inertiaTensorAbout_centerOfMass]
+    norm_num
+
 /-- One can describe the motion of rigid body with a fixed (inertial) coordinate system (X,Y,Z)
     and a moving system (x₁,x₂,x₃) rigidly attached to the body. -/
 informal_definition coordinate_system where
@@ -235,11 +485,6 @@ informal_lemma kinetic_energy_decomposition where
     axes in which it is diagonal. The corresponding directions are the principal axes of inertia. -/
 informal_definition principal_axes_of_inertia where
   tag := "LL32-PAE"
-  deps := [``RigidBody]
-
-/-- None of the principal moments of inertia can exceed the sum of other two. -/
-informal_lemma principal_axes_of_inertia_bound where
-  tag := "LL32-PAEB"
   deps := [``RigidBody]
 
 /-- An asymmetrical top is when none of the principal moments of inertia are equal. -/
