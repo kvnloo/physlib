@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from dataclasses import replace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -390,6 +391,203 @@ class ConfirmTest(unittest.TestCase):
         self.assertFalse(args.yes or args.draft)
         args = worker.parser().parse_args(["--yes", "--draft", "next-step"])
         self.assertTrue(args.yes and args.draft)
+
+
+def gh_pr(number: int, *paths: str, changed: int | None = None, draft: bool = False) -> dict:
+    """An open PR as `gh pr list --json number,title,author,isDraft,changedFiles,files` gives it."""
+    return {"number": number, "title": f"PR {number}", "author": {"login": f"user{number}"},
+            "isDraft": draft, "changedFiles": len(paths) if changed is None else changed,
+            "files": [{"path": path, "additions": 1, "deletions": 0, "changeType": "ADDED"} for path in paths]}
+
+
+class OpenPRsTest(unittest.TestCase):
+    """Review comment: protect against duplicating work already in open human PRs."""
+
+    def open_prs(self, result) -> tuple[list | None, str, list]:
+        """`open_prs()` with gh giving `result` (a CompletedProcess, or an exception to raise);
+        return its answer, what it printed, and the commands it ran."""
+        ran = []
+
+        def run(cmd, **kwargs):
+            ran.append(cmd)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        printed = io.StringIO()
+        with mock.patch.object(worker, "run", run), contextlib.redirect_stdout(printed):
+            prs = worker.open_prs()
+        return prs, printed.getvalue(), ran
+
+    def listed(self, *prs: dict) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(["gh"], 0, json.dumps(list(prs)), "")
+
+    def test_gh_failing_is_not_fatal(self) -> None:
+        for result in (subprocess.CompletedProcess(["gh"], 1, "", "HTTP 502"),
+                       worker.WorkerError("`gh` is not installed"),
+                       subprocess.CompletedProcess(["gh"], 0, "not json", ""),
+                       subprocess.CompletedProcess(["gh"], 0, "{}", "")):
+            with self.subTest(result=result):
+                prs, printed, _ = self.open_prs(result)
+                self.assertIsNone(prs)
+                self.assertIn("could not list the open PRs", printed)
+
+    def test_asks_gh_for_the_open_prs_and_their_files(self) -> None:
+        _, _, ran = self.open_prs(self.listed())
+        cmd = ran[0]
+        self.assertEqual(cmd[:3], ["gh", "pr", "list"])
+        self.assertIn(worker.UPSTREAM, cmd)
+        self.assertEqual(cmd[cmd.index("--state") + 1], "open")
+        self.assertIn("files", cmd[cmd.index("--json") + 1].split(","))
+
+    def test_keeps_the_prs_that_change_physlibalpha(self) -> None:
+        prs, printed, _ = self.open_prs(self.listed(
+            gh_pr(1, "Physlib/A.lean"),
+            gh_pr(2, "PhyslibAlpha.lean"),  # the import list alone is not work to duplicate
+            gh_pr(3, "PhyslibAlpha.lean", "PhyslibAlpha/B.lean", "Physlib/C.lean", draft=True),
+        ))
+        self.assertEqual([pr.number for pr in prs], [3])
+        self.assertEqual(prs[0].files, ["PhyslibAlpha/B.lean"])
+        self.assertEqual((prs[0].author, prs[0].draft), ("user3", True))
+        self.assertIn("1 open PRs", printed)
+
+    def test_says_when_gh_cut_a_list_short(self) -> None:
+        _, printed, _ = self.open_prs(self.listed(gh_pr(4, "PhyslibAlpha/D.lean", changed=150)))
+        self.assertIn("#4 changes 150 files, and gh lists only 1", printed)
+        with mock.patch.object(worker, "PR_LIMIT", 2):
+            _, printed, _ = self.open_prs(self.listed(gh_pr(5, "Physlib/E.lean"), gh_pr(6, "Physlib/F.lean")))
+        self.assertIn("only the 2 newest are checked", printed)
+
+    def test_context(self) -> None:
+        self.assertEqual(worker.open_prs_context(None), "")
+        self.assertEqual(worker.open_prs_context([]), "")
+        prs = [worker.OpenPR(7, "Add the harmonic oscillator", "alice", True, ["PhyslibAlpha/QM/HO.lean"])]
+        context = worker.open_prs_context(prs)
+        self.assertIn("Do not duplicate their work", context)
+        self.assertIn("- #7 Add the harmonic oscillator (by alice, draft): PhyslibAlpha/QM/HO.lean", context)
+
+    def test_a_large_pr_is_listed_by_folder(self) -> None:
+        files = [f"PhyslibAlpha/QM/F{i}.lean" for i in range(worker.FILES_LISTED)] + ["PhyslibAlpha/SM/G.lean"]
+        context = worker.open_prs_context([worker.OpenPR(8, "Big", "bob", False, files)])
+        self.assertIn(f"- #8 Big (by bob): PhyslibAlpha/QM/ ({worker.FILES_LISTED} files), PhyslibAlpha/SM/ (1 file)",
+                      context)
+        context = worker.open_prs_context([worker.OpenPR(8, "Small", "bob", False, files[1:])])
+        self.assertIn("PhyslibAlpha/SM/G.lean", context)
+
+    def test_the_agent_gets_the_context_and_the_pr_body_does_not(self) -> None:
+        clone = FakeClone()
+        self.addCleanup(clone.close)
+        task = replace(TASK, context="Open PRs on upstream: - #7 ...")
+        prompts = []
+
+        def agent_run(clone_path, prompt, log):
+            prompts.append(prompt)
+            return worker.AgentRun(True, "done", None)
+
+        with mock.patch.object(worker.Agent, "run", lambda self, *a: agent_run(*a)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            worker.run_task(clone.save, task, AGENT, "20260101-000000")
+        self.assertEqual(prompts, [f"{TASK.prompt}\n\n{task.context}"])
+
+        clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            checked = worker.safety_checks(clone.path, FakeClone.BRANCH, task, AGENT)
+        bodies = []
+        real_run = worker.run
+
+        def run(cmd, **kwargs):
+            if cmd[:2] == ["git", "push"]:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[:2] == ["gh", "pr"]:
+                bodies.append(kwargs["stdin_text"])
+                return subprocess.CompletedProcess(cmd, 0, "https://github.com/o/r/pull/1\n", "")
+            return real_run(cmd, **kwargs)
+
+        with mock.patch.object(worker, "run", run), contextlib.redirect_stdout(io.StringIO()):
+            worker.open_pr(clone.save, "me/physlib", FakeClone.BRANCH, checked, task, AGENT)
+        self.assertIn(TASK.prompt, bodies[0])
+        self.assertNotIn("#7", bodies[0])
+        self.assertIn("also listed the open PRs", bodies[0])
+
+    def test_work_lists_the_prs_before_the_branch_and_in_the_prompt(self) -> None:
+        args = worker.parser().parse_args([])
+        order = []
+        steps = {name: mock.DEFAULT for name in (
+            "save_location", "ensure_fork", "ensure_clone", "choose_agent", "determine_task",
+            "bash", "open_prs", "create_branch", "run_task", "clean_up",
+        )}
+        with mock.patch.multiple(worker, **steps) as fakes, contextlib.redirect_stdout(io.StringIO()):
+            fakes["save_location"].return_value = Path("/nonexistent")
+            fakes["determine_task"].return_value = TASK
+            fakes["bash"].return_value = "/bin/bash"
+            fakes["open_prs"].side_effect = lambda: order.append("open_prs") or [
+                worker.OpenPR(7, "Add the harmonic oscillator", "alice", False, ["PhyslibAlpha/QM/HO.lean"])]
+            fakes["create_branch"].side_effect = lambda *a: order.append("create_branch") or FakeClone.BRANCH
+            fakes["run_task"].return_value = (worker.AgentRun(True, "nothing to do", None), Path("log"), False)
+            self.assertEqual(worker.work(args), 0)
+        self.assertEqual(order, ["open_prs", "create_branch"])
+        given = fakes["run_task"].call_args.args[1]
+        self.assertEqual(given.prompt, TASK.prompt)
+        self.assertIn("#7 Add the harmonic oscillator", given.context)
+
+
+class OverlapTest(unittest.TestCase):
+    """Review comment: warn or block cleanly when the change touches an open PR's files."""
+
+    def setUp(self) -> None:
+        self.clone = FakeClone()
+        self.addCleanup(self.clone.close)
+        self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
+        self.clone.write("PhyslibAlpha.lean", "import PhyslibAlpha.Old\nimport PhyslibAlpha.New\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.checked = worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.same = worker.OpenPR(8, "Also adds New", "bob", False, ["PhyslibAlpha/New.lean", "PhyslibAlpha/X.lean"])
+        self.other = worker.OpenPR(9, "Something else", "carol", False, ["PhyslibAlpha/Y.lean"])
+
+    def test_overlapping_files(self) -> None:
+        found = worker.overlapping(self.clone.path, self.checked, [self.same, self.other])
+        self.assertEqual(found, [(self.same, ["PhyslibAlpha/New.lean"])])
+
+    def test_physlibalpha_lean_alone_is_not_overlap(self) -> None:
+        # Both PRs add an import to PhyslibAlpha.lean; that is not duplicated work.
+        imports = worker.OpenPR(10, "Adds an import", "dan", False, ["PhyslibAlpha.lean"])
+        self.assertEqual(worker.overlapping(self.clone.path, self.checked, [imports, self.other]), [])
+
+    def confirm(self, overlap, yes: bool, allow: bool = False, answers: list[str] | None = None):
+        typed = iter(answers or [])
+        printed = io.StringIO()
+        with mock.patch("builtins.input", lambda prompt: next(typed)), \
+                mock.patch.object(worker.sys.stdin, "isatty", lambda: True), contextlib.redirect_stdout(printed):
+            answer = worker.confirm_push(self.clone.path, FakeClone.BRANCH, self.checked, TASK, AGENT,
+                                         yes, overlap, allow)
+        return answer, printed.getvalue()
+
+    def test_yes_refuses_an_overlap(self) -> None:
+        overlap = [(self.same, ["PhyslibAlpha/New.lean"])]
+        with self.assertRaisesRegex(worker.WorkerError, "nothing was pushed: .*open PRs.*--allow-overlap"):
+            self.confirm(overlap, yes=True)
+
+    def test_allow_overlap(self) -> None:
+        overlap = [(self.same, ["PhyslibAlpha/New.lean"])]
+        answer, printed = self.confirm(overlap, yes=True, allow=True)
+        self.assertTrue(answer)
+        self.assertIn("#8 Also adds New (by bob): PhyslibAlpha/New.lean", printed)
+
+    def test_asking_shows_the_overlap(self) -> None:
+        overlap = [(self.same, ["PhyslibAlpha/New.lean"])]
+        answer, printed = self.confirm(overlap, yes=False, answers=["n"])
+        self.assertFalse(answer)
+        self.assertIn("#8 Also adds New", printed)
+        self.assertLess(printed.index("#8"), printed.index("§1.7"))
+
+    def test_no_overlap_is_not_mentioned(self) -> None:
+        answer, printed = self.confirm([], yes=True)
+        self.assertTrue(answer)
+        self.assertNotIn("open PRs", printed)
+
+    def test_parser(self) -> None:
+        self.assertFalse(worker.parser().parse_args([]).allow_overlap)
+        self.assertTrue(worker.parser().parse_args(["--yes", "--allow-overlap"]).allow_overlap)
 
 
 class ModuleNameTest(unittest.TestCase):

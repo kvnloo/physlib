@@ -468,10 +468,12 @@ def choose_agent(requested: str | None, model: str | None, effort: str) -> Agent
 
 @dataclass
 class Task:
-    """The task to run: its name, <prompt>, and the PR's <title>."""
+    """The task to run: its name, <prompt>, and the PR's <title>. The agent is given <prompt>
+    followed by `context`, the open PRs it should not duplicate (see `open_prs_context`)."""
     name: str
     prompt: str  # <prompt>
     title: str  # <title>
+    context: str = ""
 
 
 ###################
@@ -491,6 +493,93 @@ Rules of the worker that runs you (its checks refuse a change that breaks them):
 every declaration in a changed file may depend only on `propext`, `Classical.choice` and \
 `Quot.sound`.
 - Stay on the current branch. Anything you leave uncommitted is committed for you."""
+
+
+# The open PRs on upstream that change PhyslibAlpha, so the agent does not redo work a person has
+# already done. They are listed at the end of the prompt, and step 11 shows any file the change
+# shares with one of them before it asks (with --yes it refuses, unless --allow-overlap).
+# `PhyslibAlpha.lean`, the list of imports that every new file is added to, is left out: two PRs
+# both adding a line to it is not duplicated work. Only files are compared; the titles are for the
+# agent to read. If gh cannot list the PRs, the worker says so and carries on without the check.
+PR_LIMIT = 500
+FILES_LISTED = 8  # a PR that changes more files is listed by folder, to keep the prompt short
+
+
+@dataclass
+class OpenPR:
+    """An open PR on upstream: its number, title, author, and the PhyslibAlpha files it changes."""
+    number: int
+    title: str
+    author: str
+    draft: bool
+    files: list[str]
+
+
+def open_prs() -> list[OpenPR] | None:
+    """The open PRs on upstream that change a file in PhyslibAlpha/, or None if gh cannot list them."""
+    cmd = ["gh", "pr", "list", "--repo", UPSTREAM, "--state", "open", "--limit", str(PR_LIMIT),
+           "--json", "number,title,author,isDraft,changedFiles,files"]
+    try:
+        result = run(cmd, capture=True, check=False)
+        listed = json.loads(result.stdout) if result.returncode == 0 else None
+    except (WorkerError, json.JSONDecodeError):
+        listed = None
+    if not isinstance(listed, list):
+        info(f"could not list the open PRs on {UPSTREAM}; the change is not checked against them")
+        return None
+    if len(listed) >= PR_LIMIT:
+        info(f"there are {PR_LIMIT} or more open PRs; only the {PR_LIMIT} newest are checked")
+    prs = []
+    for pr in listed:
+        paths = [f["path"] for f in pr.get("files") or []]
+        # gh lists at most 100 files of a PR.
+        if pr.get("changedFiles", 0) > len(paths):
+            info(f"#{pr['number']} changes {pr['changedFiles']} files, and gh lists only {len(paths)}; "
+                 "the change is not checked against the others")
+        files = [path for path in paths if path.startswith(f"{LIBRARY}/")]
+        if files:
+            prs.append(OpenPR(pr["number"], pr["title"], (pr.get("author") or {}).get("login", "?"),
+                              bool(pr.get("isDraft")), files))
+    info(f"{len(prs)} open PRs on {UPSTREAM} change {LIBRARY}")
+    return prs
+
+
+def open_prs_context(prs: list[OpenPR] | None) -> str:
+    """The section of the prompt that lists `prs`; empty if there are none."""
+    if not prs:
+        return ""
+    lines = [
+        f"Open PRs on {UPSTREAM} that change {LIBRARY}. Do not duplicate their work, and change none "
+        f"of their files (other than `{LIBRARY}.lean`): the worker shows the user any file you share "
+        "with one of them, and will not push such a change unattended."
+    ]
+    for pr in prs:
+        draft = ", draft" if pr.draft else ""
+        lines.append(f"- #{pr.number} {pr.title} (by {pr.author}{draft}): {', '.join(listed_files(pr.files))}")
+    return "\n".join(lines)
+
+
+def listed_files(files: list[str]) -> list[str]:
+    """`files`, or, if there are more than FILES_LISTED, their folders with how many files each."""
+    if len(files) <= FILES_LISTED:
+        return files
+    folders: dict[str, int] = {}
+    for path in files:
+        folder = path.rsplit("/", 1)[0]
+        folders[folder] = folders.get(folder, 0) + 1
+    return [f"{folder}/ ({count} files)" if count > 1 else f"{folder}/ (1 file)" for folder, count in folders.items()]
+
+
+def overlapping(clone: Path, checked: str, prs: list[OpenPR]) -> list[tuple[OpenPR, list[str]]]:
+    """Each PR in `prs` that changes a file the checked commit changes, with those files
+    (`PhyslibAlpha.lean` aside)."""
+    diff = output(["git", "diff", "--name-only", "--no-renames", f"upstream/{BASE_BRANCH}", checked], cwd=clone)
+    changed = set(diff.splitlines()) - {f"{LIBRARY}.lean"}
+    found = []
+    for pr in prs:
+        if shared := sorted(changed.intersection(pr.files)):
+            found.append((pr, shared))
+    return found
 
 
 def determine_task(clone: Path, tasks_from: Path | None, requested: str | None, user_input: str | None) -> Task:
@@ -567,7 +656,8 @@ def run_task(save: Path, task: Task, agent: Agent, started: str) -> tuple[AgentR
     clone = save / "physlib"
     run(["lake", "exe", "get_cache"], cwd=clone)
     log = save / "logs" / f"{started}-{task.name}.jsonl"
-    result = agent.run(clone, task.prompt, log)
+    prompt = f"{task.prompt}\n\n{task.context}" if task.context else task.prompt
+    result = agent.run(clone, prompt, log)
     if not result.ok:
         raise WorkerError(f"the agent did not finish successfully; see {log}. The clone {clone} is left as it is")
     changed = bool(
@@ -856,9 +946,13 @@ POLICY_NOTE = (
 )
 
 
-def confirm_push(clone: Path, branch: str, checked: str, task: Task, agent: Agent, yes: bool) -> bool:
+def confirm_push(
+    clone: Path, branch: str, checked: str, task: Task, agent: Agent, yes: bool,
+    overlap: list[tuple[OpenPR, list[str]]] | None = None, allow_overlap: bool = False,
+) -> bool:
     """Show the change, and ask whether to push it, open the PR and post the report.
-    Return True to go ahead; raise WorkerError if there is no terminal to ask on."""
+    Return True to go ahead; raise WorkerError if there is no terminal to ask on, or if the change
+    `overlap`s an open PR under `yes` without `allow_overlap`."""
     upstream = f"upstream/{BASE_BRANCH}"
     info(f"task: {task.name}; agent: {agent.name}, model: {agent.model}, effort {agent.effort}")
     info(f"PR: {task.title}")
@@ -866,7 +960,18 @@ def confirm_push(clone: Path, branch: str, checked: str, task: Task, agent: Agen
     info("commits:\n" + output(["git", "log", "--oneline", f"{upstream}..{checked}"], cwd=clone))
     info("git status:\n" + (output(["git", "status", "--short"], cwd=clone) or "(clean)"))
     info("git diff --stat:\n" + output(["git", "diff", "--stat", upstream, checked], cwd=clone))
+    if overlap:
+        print(_paint("33", "    The change touches files that open PRs on upstream also change; check it "
+                           "does not duplicate them:"))
+        for pr, files in overlap:
+            print(_paint("33", f"      #{pr.number} {pr.title} (by {pr.author}): {', '.join(files)}"))
     info(POLICY_NOTE)
+    if yes and overlap and not allow_overlap:
+        raise WorkerError(
+            f"nothing was pushed: the change touches files that open PRs change (above). The checked "
+            f"branch {branch} is in {clone}; run again without --yes to see it and decide, or with "
+            "--allow-overlap to push it anyway."
+        )
     if yes:
         info("--yes: pushing without asking")
         return True
@@ -906,6 +1011,8 @@ def open_pr(save: Path, fork: str, branch: str, checked: str, task: Task, agent:
         f"Made by {NAME}.\n\n"
         f"Model: {agent.model} ({agent.name}, effort {agent.effort})\n\n"
         f"Prompt:\n\n{fenced(task.prompt)}\n"
+        + ("\nThe prompt also listed the open PRs that change PhyslibAlpha, so as not to duplicate them.\n"
+           if task.context else "")
     )
     result = run(
         ["gh", "pr", "create", "--repo", UPSTREAM, "--base", BASE_BRANCH, "--head", f"{login}:{branch}",
@@ -1112,6 +1219,8 @@ def work(args: argparse.Namespace) -> int:
     task = determine_task(save / "physlib", tasks_from, args.task, args.input)
     info(f"task: {task.name}" + (f" (from {tasks_from})" if tasks_from else ""))
     info(f"bash, for CI's linter scripts: {bash()}")  # missing, it stops here, before step 8
+    prs = open_prs()
+    task = replace(task, context=open_prs_context(prs))
 
     step("8. Create a new branch based on upstream/master")
     branch = create_branch(save, started)
@@ -1126,7 +1235,11 @@ def work(args: argparse.Namespace) -> int:
         checked = safety_checks(save / "physlib", branch, task, agent)
 
         step("11. Creating the PR")
-        if confirm_push(save / "physlib", branch, checked, task, agent, args.yes):
+        # The PRs again, as some may have opened while the agent worked.
+        fresh = open_prs()
+        prs = fresh if fresh is not None else prs
+        overlap = overlapping(save / "physlib", checked, prs) if prs else []
+        if confirm_push(save / "physlib", branch, checked, task, agent, args.yes, overlap, args.allow_overlap):
             pr_url = open_pr(save, fork, branch, checked, task, agent, args.draft)
 
             step("12. Handbook alignment report")
@@ -1159,6 +1272,11 @@ def parser() -> argparse.ArgumentParser:
         help="push, open the PR and post the report without asking first (default: show the change and ask)",
     )
     top.add_argument("--draft", action="store_true", help="open the PR as a draft")
+    top.add_argument(
+        "--allow-overlap", action="store_true",
+        help="with --yes, push even if the change touches a file that an open PR on upstream changes "
+        "(default: stop, as the change may duplicate it)",
+    )
     top.add_argument(
         "--tasks-from", metavar="PATH",
         help="read the tasks from the Physlib checkout at PATH instead of upstream master, to test them",
