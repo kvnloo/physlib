@@ -9,8 +9,6 @@ public import Physlib.Particles.StandardModel.GaugeGroup.Unbroken
 public import Mathlib.RepresentationTheory.Stabilizer
 public import Mathlib.Geometry.Manifold.VectorBundle.ContMDiffSection
 import Mathlib.Analysis.InnerProductSpace.Calculus
-import Mathlib.Analysis.Calculus.LocalExtr.Rolle
-import Mathlib.Analysis.Calculus.Deriv.Slope
 /-!
 
 # The Higgs field
