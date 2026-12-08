@@ -362,7 +362,7 @@ theorem zero_le_quantumCapacity (Λ : CPTPMap d₁ d₂) [Nonempty d₁] :
   · exact (Real.sSup_of_not_bddAbove h).ge
 
 /-- Quantum channel capacity is at most log2(D), where D is the input dimension. -/
-lemma quantumCapacity_ge_log_dim_in (Λ : CPTPMap d₁ d₂) :
+lemma quantumCapacity_le_log_dim_in (Λ : CPTPMap d₁ d₂) :
     Λ.quantumCapacity ≤ Real.logb 2 (Fintype.card d₁) := by
   unfold quantumCapacity
   rcases Set.eq_empty_or_nonempty {R | Λ.AchievesRate R} with h | h
