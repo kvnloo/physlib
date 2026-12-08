@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -466,6 +467,164 @@ class PromptTest(unittest.TestCase):
         self.assertTrue(task.prompt.startswith("Prove the triangle inequality."))
         self.assertTrue(task.prompt.endswith(worker.WORKER_RULES))
         self.assertEqual(task.title, "PhyslibAlpha: Prove the triangle inequality.")
+
+
+class ReviewPermissionsTest(unittest.TestCase):
+    """Review comment: the handbook reviewer must only read, and write only its results."""
+
+    def test_claude_reviewer_has_no_shell(self) -> None:
+        work = Path("/save/reviews/x/raw-Outputs")
+        command = worker.claude_agent("m", "high").review_command(work)
+        self.assertFalse([arg for arg in command if arg.startswith(("Bash", "WebFetch", "WebSearch"))], command)
+        self.assertEqual(command[command.index("--tools") + 1], "Read,Glob,Grep,Agent,Edit,Write")
+        self.assertEqual(command[command.index("--permission-mode") + 1], "dontAsk")
+        self.assertIn("--strict-mcp-config", command)
+        edits = [arg for arg in command if arg.startswith("Edit(")]
+        self.assertEqual(edits, ["Edit(//save/reviews/x/raw-Outputs/**)"])
+
+    def test_claude_rule_on_windows(self) -> None:
+        with mock.patch.object(worker.Path, "as_posix", lambda self: "C:/Users/me/raw-Outputs"):
+            rules = worker.claude_review_permissions(Path("x"))
+        self.assertIn("Edit(//c/Users/me/raw-Outputs/**)", rules)
+
+    def test_codex_reviewer_is_sandboxed_without_network(self) -> None:
+        work = Path("/save/reviews/x/raw-Outputs")
+        with mock.patch.object(worker, "run"):  # codex need not be installed
+            command = worker.codex_agent("m", "high").review_command(work)
+        self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
+        self.assertEqual(command[command.index("--cd") + 1], str(work))
+        self.assertIn("--skip-git-repo-check", command)
+        self.assertIn("sandbox_workspace_write.network_access=false", command)
+        self.assertNotIn("--add-dir", command)
+        self.assertEqual(command[-1], "-")
+
+
+class HandbookAlignmentTest(unittest.TestCase):
+    """Step 12: the worker stages the skill's inputs and makes the report; the reviewer only
+    writes its results. Review comments: read-only reviewer, and an empty report."""
+
+    PR = "https://github.com/leanprover-community/physlib/pull/7"
+
+    def setUp(self) -> None:
+        self.clone = FakeClone()
+        self.addCleanup(self.clone.close)
+        self.clone.write("PhyslibAlpha/New.lean", "lemma new : True := trivial\n")
+        self.checked = worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.folder = self.clone.save / "reviews" / "20260101-000000"
+        self.results = self.folder / "raw-Outputs"
+        self.posted: list[str] = []
+        self.runs: list[tuple[Path, list[str], str]] = []
+        self.review = lambda results: None  # what the stand-in reviewer does
+        fake_run = worker.run  # FakeClone's: real git, everything else recorded
+
+        def run(cmd, **kwargs):
+            if cmd[0] == sys.executable:  # the skill's report.py, run for real
+                return subprocess.run(cmd, capture_output=True, text=True, check=True)
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"number": 7, "title": "t"}), "")
+            if cmd[:3] == ["gh", "pr", "comment"]:
+                self.posted.append(kwargs["stdin_text"])
+            return fake_run(cmd, **kwargs)
+
+        def agent_run(agent, cwd, prompt, log):
+            self.runs.append((cwd, agent.command, prompt))
+            self.review(Path(cwd))
+            return worker.AgentRun(True, "done", None)
+
+        for patch in (mock.patch.object(worker, "run", run), mock.patch.object(worker.Agent, "run", agent_run)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def align(self) -> str | None:
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            url = worker.handbook_alignment(self.clone.save, ROOT, self.PR, self.checked, AGENT, "20260101-000000")
+        self.printed = printed.getvalue()
+        return url
+
+    @staticmethod
+    def result(results: Path, name: str, **fields) -> None:
+        improvement = {"file": "PhyslibAlpha/New.lean", "line": 1, "handbook-line": "Every lemma has a docstring.",
+                       "suggestion": "Add a docstring."}
+        result = {"score": 4, "summary": "Mostly aligned.", "improvements": [improvement]}
+        (results / f"{name}.json").write_text(json.dumps({**result, **fields}))
+
+    def test_reviewer_runs_in_its_folder_with_the_inputs_staged(self) -> None:
+        self.review = lambda results: self.result(results, "Style")
+        self.assertEqual(self.align(), "https://github.com/o/r/pull/1")
+        [(cwd, command, prompt)] = self.runs
+        self.assertEqual(cwd, self.results)
+        self.assertEqual(command, AGENT.review_command(self.results))
+        diff = (self.folder / "pr-7.diff").read_text()
+        self.assertIn("+lemma new : True := trivial", diff)
+        self.assertEqual(json.loads((self.folder / "pr-7.json").read_text())["number"], 7)
+        for text in (str(self.clone.path), self.checked, "step 2 only", str(self.folder / "pr-7.diff"),
+                     "no shell"):
+            self.assertIn(text, prompt)
+        self.assertFalse(prompt.lstrip().startswith("---"))  # the frontmatter is left out
+
+    def test_report_is_made_by_the_worker_and_posted(self) -> None:
+        self.review = lambda results: self.result(results, "Style")
+        self.align()
+        [body] = self.posted
+        self.assertIn("<!-- handbook-alignment-report -->", body)
+        self.assertIn("Mostly aligned.", body)
+        self.assertIn(f"Made by {worker.NAME}", body)
+        self.assertEqual((self.folder / "report.md").read_text().rstrip(), body.split("\n\n<sub>")[0])
+
+    def test_a_reviewer_that_changes_the_clone_posts_nothing(self) -> None:
+        for change in (
+            lambda: self.clone.write("PhyslibAlpha/New.lean", "lemma new : True := by sorry\n"),
+            lambda: self.clone.write("PhyslibAlpha/Extra.lean", "\n"),
+            lambda: git(self.clone.path, "branch", "sneaky"),
+            lambda: git(self.clone.path, "commit", "--quiet", "--allow-empty", "-m", "x"),
+        ):
+            with self.subTest():
+                shutil.rmtree(self.folder, ignore_errors=True)
+                self.review = lambda results: (self.result(results, "Style"), change())
+                self.assertIsNone(self.align())
+                self.assertIn("changed while the reviewer ran", self.printed)
+                self.assertEqual(self.posted, [])
+                git(self.clone.path, "reset", "--quiet", "--hard", self.checked)
+                git(self.clone.path, "clean", "-fdq")
+                git(self.clone.path, "branch", "-q", "-D", "sneaky") if "sneaky" in git(self.clone.path, "branch") else None
+
+    def test_no_results_posts_nothing(self) -> None:
+        self.assertIsNone(self.align())
+        self.assertIn("no result for any handbook file", self.printed)
+        self.assertEqual(self.posted, [])
+        self.assertFalse((self.folder / "report.md").exists())
+
+    def test_only_broken_results_posts_nothing(self) -> None:
+        def review(results: Path) -> None:
+            (results / "Style.json").write_text("{not json")
+            (results / "Bytes.json").write_bytes(b"\xff\xfe")
+            self.result(results, "Naming", error="could not read the handbook file")
+            (results / "List.json").write_text("[]")
+            self.result(results, "Score", score=9)
+            self.result(results, "Strings", improvements=["Add a docstring."])
+        self.review = review
+        self.assertIsNone(self.align())
+        self.assertIn("no result for any handbook file", self.printed)
+        self.assertEqual(self.posted, [])
+
+    def test_one_good_result_among_broken_ones_is_posted(self) -> None:
+        def review(results: Path) -> None:
+            (results / "Style.json").write_text("{not json")
+            self.result(results, "Strings", improvements=["Add a docstring."])
+            self.result(results, "Naming", score=None)
+        self.review = review
+        self.assertIsNotNone(self.align())
+        self.assertIn("reviewed against: Naming", self.printed)
+        [body] = self.posted
+        self.assertIn("| Naming | n/a |", body)
+        self.assertIn("| Style | error | the result is not valid JSON", body)
+        self.assertIn("| Strings | error | the improvements are not a list of JSON objects |", body)
+
+    def test_a_clone_that_moved_is_not_reviewed(self) -> None:
+        git(self.clone.path, "commit", "--quiet", "--allow-empty", "-m", "after the checks")
+        self.assertIsNone(self.align())
+        self.assertIn("no longer at", self.printed)
+        self.assertEqual(self.runs, [])
 
 
 if __name__ == "__main__":

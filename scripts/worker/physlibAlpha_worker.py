@@ -271,6 +271,7 @@ class Agent:
     effort: str
     command: list[str]  # <agent-command>, with the task's permissions
     review_command: Callable[[Path], list[str]]  # <agent-command> for a review, writing only in a folder
+                                                 # and run in it, with no shell, git, gh or network
     co_author: str  # <co-author>
 
     def narrate(self, event: dict) -> None:
@@ -302,15 +303,15 @@ class Agent:
         ]
         return last.get("type") == "turn.completed", (messages[-1] if messages else "").strip(), None
 
-    def run(self, clone: Path, prompt: str, log: Path) -> AgentRun:
-        """Run the agent in `clone`, prompt on standard input, showing progress and saving every
-        line it prints to `log`."""
+    def run(self, cwd: Path, prompt: str, log: Path) -> AgentRun:
+        """Run the agent in the folder `cwd`, prompt on standard input, showing progress and
+        saving every line it prints to `log`."""
         print(_paint("2", "    $ " + " ".join(self.command) + " < prompt"), flush=True)
         info(f"log: {log}")
         log.parent.mkdir(parents=True, exist_ok=True)
         events: list[dict] = []
         with log.open("w") as saved, subprocess.Popen(
-            self.command, cwd=clone, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            self.command, cwd=cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as proc:
             assert proc.stdin and proc.stdout
             proc.stdin.write(prompt)
@@ -367,26 +368,22 @@ CLAUDE_PERMISSIONS = [
 
 
 def claude_review_permissions(work: Path) -> list[str]:
-    """For running the skill handbook-alignment: reading, subagents, writing only in `work`, and
-    the commands the skill uses, none of which builds or posts."""
+    """For running the skill handbook-alignment (step 12): reading, subagents, and writing only
+    in `work`. The worker does the skill's git and gh steps itself, so the reviewer has no shell,
+    no web and no MCP servers: `--tools` leaves out every other built-in tool, and `dontAsk`
+    denies whatever the rules do not allow, overriding a `defaultMode` in the user's settings.
+    The user's own allow rules still apply, which is why step 12 also checks that the clone did
+    not change."""
     # A rule's absolute path starts `//`, and is in POSIX form: on Windows, `C:\x` is `/c/x`. An
-    # `Edit` rule covers every tool that writes files, and redirecting a command's output.
+    # `Edit` rule covers every tool that writes files.
     path = work.as_posix()
     if re.match(r"[A-Za-z]:/", path):
         path = f"/{path[0].lower()}{path[2:]}"
     return [
+        "--tools", "Read,Glob,Grep,Agent,Edit,Write",
+        "--permission-mode", "dontAsk",
+        "--strict-mcp-config",
         "--allowedTools", "Read", "Glob", "Grep", "Agent", f"Edit(/{path}/**)",
-        "Bash(mkdir:*)",
-        "Bash(git fetch:*)",
-        "Bash(git worktree:*)",
-        "Bash(git diff:*)",
-        "Bash(git log:*)",
-        "Bash(git show:*)",
-        "Bash(git ls-files:*)",
-        "Bash(git merge-base:*)",
-        "Bash(gh pr view:*)",
-        "Bash(gh pr diff:*)",
-        "Bash(python3 .agents/skills/handbook-alignment/report.py:*)",
     ]
 
 def claude_agent(model: str | None, effort: str) -> Agent:
@@ -423,9 +420,12 @@ CODEX_PERMISSIONS = ["--sandbox", "workspace-write"]
 
 
 def codex_review_permissions(work: Path) -> list[str]:
-    """For running the skill handbook-alignment: writing in the clone and in `work`, with the
-    network, which the skill's `git fetch` and `gh` need."""
-    return ["--sandbox", "workspace-write", "--add-dir", str(work), "-c", "sandbox_workspace_write.network_access=true"]
+    """For running the skill handbook-alignment (step 12): run in `work` and write only there,
+    without the network (overriding the user's config). `work` is not in a git repository."""
+    return [
+        "--sandbox", "workspace-write", "--cd", str(work), "--skip-git-repo-check",
+        "-c", "sandbox_workspace_write.network_access=false",
+    ]
 
 
 def codex_agent(model: str | None, effort: str) -> Agent:
@@ -890,26 +890,133 @@ def open_pr(save: Path, fork: str, branch: str, checked: str, task: Task, agent:
 ###################
 # Runs the skill `.agents/skills/handbook-alignment` on the PR, in its non-interactive mode, and
 # posts the report it makes as a comment on the PR.
-def handbook_alignment(save: Path, tasks_from: Path | None, pr_url: str, agent: Agent, started: str) -> str | None:
+#
+# The reviewer only reads, and writes only its results: it runs in `<folder>/raw-Outputs`, the one
+# place it may write, with no shell, git, gh or network. The worker does the rest of the skill
+# itself. For step 1, the PR's head is the commit the safety checks passed, which the clone is
+# still at, so the clone is the checkout of the changes (with Mathlib in `.lake/packages`), and
+# the worker writes the PR's description and diff into the folder. For step 3, it makes the
+# report from the results with the skill's `report.py`, after checking their format, which
+# `report.py` relies on; step 4 has nothing to clean up. It posts nothing if the clone changed
+# while the reviewer ran, or if no handbook file has a good result.
+
+def clone_state(clone: Path) -> list[str]:
+    """What must not change while the reviewer runs: the commit, the files, the refs and the
+    worktrees of the clone."""
+    return [
+        run(cmd, cwd=clone, capture=True, quiet=True).stdout
+        for cmd in (
+            ["git", "rev-parse", "HEAD"],
+            ["git", "status", "--porcelain", "--untracked-files=all", "--ignored=no"],
+            ["git", "for-each-ref"],
+            ["git", "worktree", "list", "--porcelain"],
+        )
+    ]
+
+
+def result_problem(result: object) -> str | None:
+    """What is wrong with a review's result, against the format in the skill's `protocol.md`,
+    or None if nothing is. `report.py` assumes the format, and fails on anything else."""
+    if not isinstance(result, dict):
+        return "the result is not a JSON object"
+    if result.get("error"):
+        return str(result["error"])
+    score = result.get("score")
+    if not (score is None or (type(score) is int and 0 <= score <= 5)):
+        return "the score is not a whole number from 0 to 5, or null"
+    if not isinstance(result.get("summary", ""), str):
+        return "the summary is not text"
+    improvements = result.get("improvements", [])
+    if not (isinstance(improvements, list) and all(isinstance(i, dict) for i in improvements)):
+        return "the improvements are not a list of JSON objects"
+    return None
+
+
+def collect_results(results: Path, report_from: Path) -> list[str]:
+    """Copy each review's result in `results` to `report_from`, a result in the wrong format as
+    an error (as `report.py` shows one); return the handbook files with a good result."""
+    report_from.mkdir()
+    reviewed = []
+    for path in sorted(results.glob("*.json")):
+        try:
+            result = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            result, problem = None, f"the result is not valid JSON ({error})"
+        else:
+            problem = result_problem(result)
+        if problem is None:
+            reviewed.append(path.stem)
+        else:
+            result = {"error": problem}
+        (report_from / path.name).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return reviewed
+
+
+def handbook_alignment(
+    save: Path, tasks_from: Path | None, pr_url: str, checked: str, agent: Agent, started: str,
+) -> str | None:
     """Run the skill handbook-alignment on the PR, and post its report there; return the
     comment's URL, or None if no report was posted."""
     clone = save / "physlib"
     folder = save / "reviews" / started
+    results = folder / "raw-Outputs"
+    number = pr_url.rstrip("/").split("/")[-1]
+    skill_dir = ".agents/skills/handbook-alignment"
     try:
         # Read from upstream master (or `--tasks-from`), like the tasks, not from the agent's branch.
-        skill = read_from(clone, tasks_from, ".agents/skills/handbook-alignment/SKILL.md")
-        if skill is None:
+        skill = read_from(clone, tasks_from, f"{skill_dir}/SKILL.md")
+        report_py = read_from(clone, tasks_from, f"{skill_dir}/report.py")
+        if skill is None or report_py is None:
             raise WorkerError("there is no skill handbook-alignment")
         if skill.startswith("---"):
             skill = skill.split("---", 2)[-1]  # the text after the frontmatter
-        folder.mkdir(parents=True)
-        request = f"#{pr_url.rstrip('/').split('/')[-1]} non-interactive {folder}"
-        reviewer = replace(agent, command=agent.review_command(folder))
-        result = reviewer.run(clone, f"{skill.strip()}\n\nThe request: {request}\n", folder / "review.jsonl")
-        report_file = folder / "report.md"
-        if not (result.ok and report_file.is_file()):
-            raise WorkerError(f"the skill made no report; its final message was:\n{result.message}")
-        report = report_file.read_text().rstrip()
+        if output(["git", "rev-parse", "HEAD"], cwd=clone) != checked:
+            raise WorkerError(f"the clone is no longer at {checked}")
+        results.mkdir(parents=True)
+        # Step 1 of the skill, done here.
+        description = folder / f"pr-{number}.json"
+        description.write_text(output(
+            ["gh", "pr", "view", number, "--repo", UPSTREAM,
+             "--json", "number,title,body,author,baseRefName,headRefOid,files"], cwd=clone,
+        ) + "\n")
+        diff = folder / f"pr-{number}.diff"
+        diff.write_text(run(
+            ["git", "diff", "--no-color", "--no-ext-diff", f"upstream/{BASE_BRANCH}...{checked}"],
+            cwd=clone, capture=True, quiet=True,
+        ).stdout)
+        skill_files = tasks_from or clone
+        request = (
+            f"#{number} non-interactive {folder}\n\n"
+            f"The worker that runs you has done step 1, and does steps 3 and 4 itself: do step 2 only, "
+            f"saving each result as `{results}/<name>.json`, and end with a final message saying "
+            f"which handbook files you reviewed.\n"
+            f"- The checkout of the changes is {clone}, at the PR's head {checked}. Use it in place of "
+            f"`$WORK/pr-{number}`. Mathlib is in {clone / '.lake' / 'packages' / 'mathlib'}.\n"
+            f"- The PR's description is {description}, and its diff is {diff}.\n"
+            f"- The skill's files (`{skill_dir}/protocol.md`, `docs/ContributionHandbook/`) are in "
+            f"{skill_files}.\n"
+            f"- You have no shell: do not try to run git, gh, lake or a script. Only read, and only "
+            f"write in {results}. Never change the checkout.\n"
+        )
+        reviewer = replace(agent, command=agent.review_command(results))
+        before = clone_state(clone)
+        result = reviewer.run(results, f"{skill.strip()}\n\nThe request: {request}", folder / "review.jsonl")
+        if clone_state(clone) != before:
+            raise WorkerError(f"the clone {clone} changed while the reviewer ran, so nothing is posted")
+        if not result.ok:
+            raise WorkerError(f"the reviewer did not finish; its final message was:\n{result.message}")
+        report_from = folder / "results"
+        if not (names := collect_results(results, report_from)):
+            raise WorkerError(
+                f"the reviewer left no result for any handbook file in {results}; its final "
+                f"message was:\n{result.message}"
+            )
+        info(f"reviewed against: {', '.join(names)}")
+        # Step 3 of the skill, done here.
+        script = folder / "report.py"
+        script.write_text(report_py)
+        report = run([sys.executable, "-I", str(script), str(report_from)], capture=True, quiet=True).stdout.rstrip()
+        (folder / "report.md").write_text(report + "\n")
         report += f"\n\n<sub>Made by {NAME}, with {agent.model} ({agent.name}, effort {agent.effort}).</sub>\n"
         posted = run(["gh", "pr", "comment", pr_url, "--body-file", "-"], capture=True, stdin_text=report)
     except (WorkerError, OSError) as error:
@@ -992,7 +1099,7 @@ def work(args: argparse.Namespace) -> int:
             pr_url = open_pr(save, fork, branch, checked, task, agent, args.draft)
 
             step("12. Handbook alignment report")
-            handbook_alignment(save, tasks_from, pr_url, agent, started)
+            handbook_alignment(save, tasks_from, pr_url, checked, agent, started)
         else:
             declined = True
 
