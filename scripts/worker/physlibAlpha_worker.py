@@ -68,8 +68,13 @@ checkout instead:
 
     python3 scripts/worker/physlibAlpha_worker.py physlibalpha-align-with-handbook --tasks-from .
 
-A local run does everything a real one does, including opening a PR on
-`leanprover-community/physlib`.
+Before anything leaves your machine (step 11), the worker shows the task, the commits, the
+`git status` and the `git diff --stat` of the change, and asks: `y` pushes the branch to your
+fork, opens the PR on `leanprover-community/physlib` and posts the handbook alignment report;
+`d` shows the whole diff; `n` (the default) stops, keeping the branch in the clone until the next
+run. Physlib's AI-POLICY.md §1.7 makes you responsible for every line of the PR, so read the
+diff. `--yes` skips the question; without it and without a terminal, nothing is pushed.
+`--draft` opens the PR as a draft.
 
 """
 
@@ -756,11 +761,57 @@ def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
 ###################
 # 11. Creating the PR
 ###################
-# Opens the PR
+# Nothing leaves the machine until the user has seen the change and said yes: the push, the PR
+# and the handbook alignment report (step 12) are all public. Physlib's AI-POLICY.md §1.7 makes
+# the human who opens the PR responsible for every line of it, so the worker shows the change and
+# asks first. `--yes` skips the question, for a user who reviews the PR after it is opened.
+# Without `--yes` and without a terminal to ask on, the worker stops and pushes nothing.
 
-def open_pr(save: Path, fork: str, branch: str, checked: str, task: Task, agent: Agent) -> str:
+POLICY_NOTE = (
+    "Physlib's AI-POLICY.md §1.7: you are fully responsible for every line of this PR, however it "
+    "was produced. Read the diff before you say yes."
+)
+
+
+def confirm_push(clone: Path, branch: str, checked: str, task: Task, agent: Agent, yes: bool) -> bool:
+    """Show the change, and ask whether to push it, open the PR and post the report.
+    Return True to go ahead; raise WorkerError if there is no terminal to ask on."""
+    upstream = f"upstream/{BASE_BRANCH}"
+    info(f"task: {task.name}; agent: {agent.name}, model: {agent.model}, effort {agent.effort}")
+    info(f"PR: {task.title}")
+    info(f"branch: {branch}, at {checked}")
+    info("commits:\n" + output(["git", "log", "--oneline", f"{upstream}..{checked}"], cwd=clone))
+    info("git status:\n" + (output(["git", "status", "--short"], cwd=clone) or "(clean)"))
+    info("git diff --stat:\n" + output(["git", "diff", "--stat", upstream, checked], cwd=clone))
+    info(POLICY_NOTE)
+    if yes:
+        info("--yes: pushing without asking")
+        return True
+    if not sys.stdin.isatty():
+        raise WorkerError(
+            f"nothing was pushed: there is no terminal to ask on. The checked branch {branch} is in "
+            f"{clone}; run again with --yes to push without asking."
+        )
+    while True:
+        try:
+            answer = input(
+                f"    Push {branch} to your fork, open the PR on {UPSTREAM} and post the handbook "
+                "alignment report? [y]es, [n]o, or [d]iff to see the whole change (default: no): "
+            )
+        except EOFError:
+            return False
+        answer = answer.strip().lower()
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("", "n", "no"):
+            return False
+        if answer in ("d", "diff"):
+            run(["git", "--no-pager", "diff", upstream, checked], cwd=clone)
+
+
+def open_pr(save: Path, fork: str, branch: str, checked: str, task: Task, agent: Agent, draft: bool = False) -> str:
     """Push <branch>, which must still be at the commit the safety checks passed, and open the
-    PR; return <pr-url>."""
+    PR (as a draft with `draft`); return <pr-url>."""
     clone = save / "physlib"
     login = fork.split("/")[0]  # the fork is <login>/<name>
     if output(["git", "rev-parse", "HEAD"], cwd=clone) != checked or output(
@@ -775,7 +826,7 @@ def open_pr(save: Path, fork: str, branch: str, checked: str, task: Task, agent:
     )
     result = run(
         ["gh", "pr", "create", "--repo", UPSTREAM, "--base", BASE_BRANCH, "--head", f"{login}:{branch}",
-         "--title", task.title, "--body-file", "-"],
+         "--title", task.title, "--body-file", "-", *(["--draft"] if draft else [])],
         cwd=clone, capture=True, stdin_text=body,
     )
     return result.stdout.strip().splitlines()[-1]
@@ -822,18 +873,26 @@ def handbook_alignment(save: Path, tasks_from: Path | None, pr_url: str, agent: 
 # Cleaning up the code
 
 def clean_up(
-    save: Path, branch: str, task: Task, agent: Agent, result: AgentRun, log: Path, pr_url: str | None
+    save: Path, branch: str, task: Task, agent: Agent, result: AgentRun, log: Path, pr_url: str | None,
+    keep: bool = False,
 ) -> None:
-    """Delete <branch> from the clone, and tell the user what happened."""
+    """Delete <branch> from the clone (unless `keep`), and tell the user what happened."""
     clone = save / "physlib"
-    run(["git", "switch", "--detach", f"upstream/{BASE_BRANCH}"], cwd=clone)
-    run(["git", "branch", "-D", branch], cwd=clone)
+    if not keep:
+        run(["git", "switch", "--detach", f"upstream/{BASE_BRANCH}"], cwd=clone)
+        run(["git", "branch", "-D", branch], cwd=clone)
     info(f"task: {task.name}")
     info(f"agent: {agent.name}, model: {agent.model}")
     if result.cost_usd is not None:
         info(f"cost: ${result.cost_usd:.2f}")
     info(f"log: {log}")
-    info(f"PR: {pr_url}" if pr_url else "PR: none, as nothing changed")
+    if pr_url:
+        info(f"PR: {pr_url}")
+    elif keep:
+        info(f"PR: none, as you said no. The branch {branch} is kept in {clone} until the next run, "
+             "which deletes it; to open the PR yourself, push it to your fork and run `gh pr create`.")
+    else:
+        info("PR: none, as nothing changed")
 
 
 ###################
@@ -870,18 +929,22 @@ def work(args: argparse.Namespace) -> int:
     result, log, changed = run_task(save, task, agent, started)
 
     pr_url = None
+    declined = False
     if changed:
         step("10. Safety checks")
         checked = safety_checks(save / "physlib", branch, task, agent)
 
         step("11. Creating the PR")
-        pr_url = open_pr(save, fork, branch, checked, task, agent)
+        if confirm_push(save / "physlib", branch, checked, task, agent, args.yes):
+            pr_url = open_pr(save, fork, branch, checked, task, agent, args.draft)
 
-        step("12. Handbook alignment report")
-        handbook_alignment(save, tasks_from, pr_url, agent, started)
+            step("12. Handbook alignment report")
+            handbook_alignment(save, tasks_from, pr_url, agent, started)
+        else:
+            declined = True
 
     step("13. Clean up")
-    clean_up(save, branch, task, agent, result, log, pr_url)
+    clean_up(save, branch, task, agent, result, log, pr_url, keep=declined)
     return 0
 
 
@@ -900,6 +963,11 @@ def parser() -> argparse.ArgumentParser:
     top.add_argument("--agent", choices=AGENTS, help="claude or codex (default: claude, then codex if it fails)")
     top.add_argument("--model", help="a full model ID; needs --agent (default: claude-opus-5-5 / gpt-6.1-sol)")
     top.add_argument("--effort", choices=EFFORTS, default=DEFAULT_EFFORT, help="default: high")
+    top.add_argument(
+        "--yes", action="store_true",
+        help="push, open the PR and post the report without asking first (default: show the change and ask)",
+    )
+    top.add_argument("--draft", action="store_true", help="open the PR as a draft")
     top.add_argument(
         "--tasks-from", metavar="PATH",
         help="read the tasks from the Physlib checkout at PATH instead of upstream master, to test them",

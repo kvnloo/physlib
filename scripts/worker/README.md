@@ -2,7 +2,7 @@
 
 > This README contains a mermaid diagram, so should be viewed using a markdown viewer.
 
-`physlibAlpha_worker.py` runs one task on PhyslibAlpha with an AI agent and opens a PR with the result. The numbers in the diagram are the sections of the script.
+`physlibAlpha_worker.py` runs one task on PhyslibAlpha with an AI agent and, once you have seen the change and said yes, opens a PR with the result. The numbers in the diagram are the sections of the script.
 
 ```mermaid
 flowchart TD
@@ -19,16 +19,20 @@ flowchart TD
     runTask["9. The agent runs the task in the clone"]
     changed{"Anything changed?"}
     checks["10. Safety checks, on one commit of everything the agent left<br>(new files included)<br>only PhyslibAlpha changed, nothing deleted,<br>PhyslibAlpha builds,<br>no changed declaration depends on sorry or a<br>non-standard axiom (checked in Lean), linters pass"]
-    pr["11. Push the commit that was checked and open a PR on upstream"]
+    ask{"11. Show the change (log, status, diff --stat)<br>and ask: push and open the PR?<br>(AI-POLICY §1.7; --yes skips)"}
+    pr["11. Push the commit that was checked and open a PR on upstream<br>(--draft: as a draft)"]
     report["12. Do handbook alignment report and post on PR"]
-    clean["13. Delete the branch and print a summary"]
+    clean["13. Delete the branch (kept if you said no) and print a summary"]
     stop(["Stop with an error, leaving the clone as it is"])
 
     start --> setup --> runTask --> changed
     setup -- "no such task, or a missing input" --> stop
     changed -- no --> clean
     changed -- yes --> checks
-    checks -- pass --> pr --> report --> clean
+    checks -- pass --> ask
+    ask -- "y" --> pr --> report --> clean
+    ask -- "n" --> clean
+    ask -- "no terminal and no --yes" --> stop
     checks -- fail --> stop
     runTask -- agent fails --> stop
 
@@ -42,7 +46,7 @@ flowchart TD
     class start,clean ends
     class save,fork,clone,branch,agent,task setupStep
     class runTask,report agentStep
-    class changed,checks checkStep
+    class changed,checks,ask checkStep
     class pr prStep
     class stop failStep
     style setup fill:#eff6ff,stroke:#3b82f6,color:#1e3a8a

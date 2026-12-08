@@ -12,6 +12,8 @@ of a Physlib checkout:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import shutil
 import subprocess
 import sys
@@ -283,6 +285,86 @@ class SafetyChecksTest(unittest.TestCase):
             url = worker.open_pr(self.clone.save, "me/physlib", FakeClone.BRANCH, checked, TASK, AGENT)
         self.assertEqual(pushed, [["git", "push", "origin", f"{checked}:refs/heads/{FakeClone.BRANCH}"]])
         self.assertEqual(url, "https://github.com/o/r/pull/1")
+
+
+class ConfirmTest(unittest.TestCase):
+    """Review comment: show the change and ask before pushing and opening the PR."""
+
+    def setUp(self) -> None:
+        self.clone = FakeClone()
+        self.addCleanup(self.clone.close)
+        self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
+        self.checked = worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+
+    def confirm(self, answers: list[str] | None, tty: bool = True, yes: bool = False) -> tuple[bool, str, list]:
+        """Run confirm_push with `answers` typed at the prompt; return its answer, what it printed
+        and the git commands it ran."""
+        typed = iter(answers or [])
+
+        def ask(prompt: str) -> str:
+            try:
+                return next(typed)
+            except StopIteration:
+                raise EOFError from None
+
+        ran = []
+        real_run = worker.run
+
+        def run(cmd, **kwargs):
+            ran.append(cmd)
+            return real_run(cmd, **kwargs)
+
+        printed = io.StringIO()
+        with mock.patch("builtins.input", ask), mock.patch.object(worker.sys.stdin, "isatty", lambda: tty), \
+                mock.patch.object(worker, "run", run), contextlib.redirect_stdout(printed):
+            answer = worker.confirm_push(self.clone.path, FakeClone.BRANCH, self.checked, TASK, AGENT, yes)
+        return answer, printed.getvalue(), ran
+
+    def test_shows_the_change_before_asking(self) -> None:
+        answer, printed, _ = self.confirm(["y"])
+        self.assertTrue(answer)
+        for shown in (TASK.title, self.checked, "PhyslibAlpha/New.lean", "1 file changed", "(clean)", "§1.7"):
+            self.assertIn(shown, printed)
+
+    def test_no_is_the_default(self) -> None:
+        self.assertFalse(self.confirm([""])[0])
+        self.assertFalse(self.confirm(["n"])[0])
+        self.assertFalse(self.confirm([])[0])  # end of input
+
+    def test_d_shows_the_whole_diff_then_asks_again(self) -> None:
+        answer, _, ran = self.confirm(["d", "what", "n"])
+        self.assertFalse(answer)
+        self.assertIn(["git", "--no-pager", "diff", "upstream/master", self.checked], ran)
+
+    def test_yes_does_not_ask(self) -> None:
+        answer, printed, _ = self.confirm(None, tty=False, yes=True)
+        self.assertTrue(answer)
+        self.assertIn("1 file changed", printed)
+
+    def test_no_terminal_and_no_yes_pushes_nothing(self) -> None:
+        with self.assertRaisesRegex(worker.WorkerError, "nothing was pushed: there is no terminal"):
+            self.confirm(["y"], tty=False)
+
+    def test_draft(self) -> None:
+        for draft in (False, True):
+            calls = []
+            real_run = worker.run
+
+            def run(cmd, **kwargs):
+                if cmd[:2] in (["gh", "pr"], ["git", "push"]):
+                    calls.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, "https://github.com/o/r/pull/1\n", "")
+                return real_run(cmd, **kwargs)
+
+            with mock.patch.object(worker, "run", run):
+                worker.open_pr(self.clone.save, "me/physlib", FakeClone.BRANCH, self.checked, TASK, AGENT, draft)
+            self.assertEqual("--draft" in calls[-1], draft, calls[-1])
+
+    def test_parser(self) -> None:
+        args = worker.parser().parse_args(["next-step"])
+        self.assertFalse(args.yes or args.draft)
+        args = worker.parser().parse_args(["--yes", "--draft", "next-step"])
+        self.assertTrue(args.yes and args.draft)
 
 
 class ModuleNameTest(unittest.TestCase):
