@@ -18,7 +18,7 @@ flowchart TD
     end
     runTask["9. The agent runs the task in the clone"]
     changed{"Anything changed?"}
-    checks["10. Safety checks, on one commit of everything the agent left<br>(new files included)<br>only PhyslibAlpha changed, nothing deleted,<br>every file has a valid module name, PhyslibAlpha builds,<br>no changed declaration depends on sorry or a<br>non-standard axiom (checked in Lean),<br>CI's PhyslibAlpha linters pass (theorem_lint and pseudo_lint included;<br>the shell ones through bash, on Windows Git for Windows' bash)"]
+    checks["10. Safety checks, on one commit of everything the agent left<br>(new files included)<br>only PhyslibAlpha changed, nothing deleted,<br>every file has a valid module name, PhyslibAlpha builds,<br>no changed declaration depends on sorry or a<br>non-standard axiom (checked in Lean),<br>CI's PhyslibAlpha linters pass (theorem_lint, pseudo_lint and<br>api_map_lint included;<br>the shell ones through bash, on Windows Git for Windows' bash)"]
     ask{"11. Show the change (log, status, diff --stat)<br>and any file it shares with an open PR on upstream,<br>and ask: push and open the PR?<br>(AI-POLICY §1.7; --yes skips)"}
     pr["11. Push the commit that was checked and open a PR on upstream<br>(--draft: as a draft)"]
     report["12. Handbook alignment report, posted on the PR<br>(the worker stages the PR's description and diff;<br>the reviewer only reads, with no shell or network,<br>and writes its results in one folder;<br>the worker checks them and makes the report;<br>nothing is posted if the clone changed or no result is good)"]

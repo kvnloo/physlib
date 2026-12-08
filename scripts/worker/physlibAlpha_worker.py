@@ -359,6 +359,8 @@ CLAUDE_PERMISSIONS = [
     "Bash(lake exe noAlphaImports:*)",
     "Bash(lake exe alphaFileImports:*)",
     "Bash(./scripts/lint/required/alpha/alphaPythonLinters.sh:*)",
+    # CI also lints the API maps, which cite PhyslibAlpha declarations.
+    "Bash(lake exe api_map_lint:*)",
     # Read-only git, and committing.
     "Bash(git diff:*)",
     "Bash(git status:*)",
@@ -835,7 +837,9 @@ def commit_leftovers(clone: Path, task: Task, agent: Agent) -> None:
 
 # The linters CI runs on PhyslibAlpha. `theorem_lint` fails on a new `theorem`, since a theorem must
 # be listed in `scripts/lint/exemptions/Theorems.txt`, outside PhyslibAlpha; `pseudo_lint` checks
-# the `@[pseudo]` attribute against `Lean.ofReduceBool`.
+# the `@[pseudo]` attribute against `Lean.ofReduceBool`. `api_map_lint` checks that every
+# declaration an `API-map.md` cites is still in its file; the maps in Physlib cite PhyslibAlpha
+# files, so renaming or removing a PhyslibAlpha declaration can break them.
 LINTERS = [
     ["lake", "exe", "runPhyslibAlphaLinters"],
     ["lake", "exe", "theorem_lint", LIBRARY],
@@ -843,6 +847,7 @@ LINTERS = [
     ["lake", "exe", "noAlphaImports"],
     ["lake", "exe", "alphaFileImports"],
     ["lake", "exe", "module_doc_lint"],
+    ["lake", "exe", "api_map_lint"],
     ["./scripts/lint/required/alpha/alphaPythonLinters.sh"],
 ]
 

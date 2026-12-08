@@ -628,7 +628,9 @@ class LintersTest(unittest.TestCase):
         theorem_lint = ["lake", "exe", "theorem_lint", "PhyslibAlpha"]
         for linter in (theorem_lint, ["lake", "exe", "pseudo_lint", "PhyslibAlpha"],
                        ["lake", "exe", "runPhyslibAlphaLinters"], ["lake", "exe", "noAlphaImports"],
-                       ["lake", "exe", "alphaFileImports"], ["lake", "exe", "module_doc_lint"]):
+                       ["lake", "exe", "alphaFileImports"], ["lake", "exe", "module_doc_lint"],
+                       # API maps in Physlib cite PhyslibAlpha declarations; CI lints them.
+                       ["lake", "exe", "api_map_lint"]):
             self.assertIn(linter, self.clone.calls)
         # The shell linter runs through bash (review comment: Windows cannot run it by its `#!`).
         self.assertIn([worker.bash(), "./scripts/lint/required/alpha/alphaPythonLinters.sh"], self.clone.calls)
@@ -644,6 +646,11 @@ class LintersTest(unittest.TestCase):
 
     def test_the_agent_may_run_pseudo_lint(self) -> None:
         self.assertIn("Bash(lake exe pseudo_lint:*)", worker.CLAUDE_PERMISSIONS)
+
+    def test_the_agent_may_run_every_lake_linter(self) -> None:
+        for linter in worker.LINTERS:
+            if linter[:2] == ["lake", "exe"]:
+                self.assertIn(f"Bash(lake exe {linter[2]}:*)", worker.CLAUDE_PERMISSIONS)
 
 
 class BashTest(unittest.TestCase):
