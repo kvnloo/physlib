@@ -313,6 +313,68 @@ class SafetyChecksTest(unittest.TestCase):
         self.assertEqual(url, "https://github.com/o/r/pull/1")
 
 
+class EscapeHatchTest(unittest.TestCase):
+    """An added line may not opt out of checks the axiom check and the linters cannot see."""
+
+    HATCHES = [
+        '@[implemented_by fastImpl] def slow (n : Nat) : Nat := n',
+        'attribute [implemented_by fastImpl] slow',
+        '@[extern "c_add"] def add (a b : Nat) : Nat := a + b',
+        'unsafe def cast (a : Nat) : Int := unsafeCast a',
+        'private partial def loop (n : Nat) : Nat := loop n',
+        'partial instance : Inhabited Nat := ⟨0⟩',
+        '@[simp, nolint docBlame] lemma l : True := trivial',
+        'set_option linter.unusedVariables false in',
+    ]
+
+    def setUp(self) -> None:
+        self.clone = FakeClone()
+        self.addCleanup(self.clone.close)
+
+    def check(self, text: str) -> None:
+        self.clone.write("PhyslibAlpha/New.lean", text)
+        worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+
+    def test_each_hatch_on_an_added_line_fails_before_the_build(self) -> None:
+        for line in self.HATCHES:
+            with self.subTest(line=line):
+                self.clone.calls.clear()
+                with self.assertRaises(worker.WorkerError) as caught:
+                    self.check(f"/-! Doc. -/\n\n{line}\n")
+                self.assertIn(f"PhyslibAlpha/New.lean:3: {line}", str(caught.exception))
+                self.assertIn("escape hatch", str(caught.exception))
+                self.assertFalse(any(cmd[:2] == ["lake", "build"] for cmd in self.clone.calls))
+                git(self.clone.path, "reset", "--quiet", "--hard", "upstream/master")
+
+    def test_hatches_in_comments_docstrings_and_strings_pass(self) -> None:
+        self.check(
+            "-- unsafe def x := 1, set_option linter.all false\n"
+            "/- @[extern \"x\"] /- nested -/ partial def y := 1 -/\n"
+            "/-- Not `implemented_by`, not `@[nolint docBlame]`. -/\n"
+            "def s : String := \"unsafe partial def @[extern]\"\n"
+            "def q : Char := '\"'\n"
+            "def unsafeName : Nat := 1 -- `partial def` below is not code\n"
+        )
+        self.assertTrue(any(cmd[:2] == ["lake", "build"] for cmd in self.clone.calls))
+
+    def test_a_hatch_already_upstream_is_not_reported(self) -> None:
+        self.clone.write("PhyslibAlpha/Old.lean", "unsafe def old : Nat := 0\n")
+        git(self.clone.path, "commit", "--quiet", "--all", "-m", "upstream has a hatch")
+        git(self.clone.path, "update-ref", "refs/remotes/upstream/master", "HEAD")
+        self.clone.write("PhyslibAlpha/Old.lean", "unsafe def old : Nat := 0\n\n/-- New. -/\ndef new : Nat := 1\n")
+        worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.assertTrue(any(cmd[:2] == ["lake", "build"] for cmd in self.clone.calls))
+
+    def test_a_line_inside_an_unchanged_block_comment_is_not_code(self) -> None:
+        self.clone.write("PhyslibAlpha/Old.lean", "theorem old : True := trivial\n/-\nnotes\n-/\n")
+        git(self.clone.path, "commit", "--quiet", "--all", "-m", "upstream has a comment")
+        git(self.clone.path, "update-ref", "refs/remotes/upstream/master", "HEAD")
+        self.clone.write("PhyslibAlpha/Old.lean", "theorem old : True := trivial\n/-\nnotes\nunsafe def\n-/\n")
+        worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.assertEqual(worker.lean_diff(self.clone.path, "upstream/master", "HEAD"),
+                         [("PhyslibAlpha/Old.lean", "+", 4, "unsafe def")])
+
+
 class ConfirmTest(unittest.TestCase):
     """Review comment: show the change and ask before pushing and opening the PR."""
 

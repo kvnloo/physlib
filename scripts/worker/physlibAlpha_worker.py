@@ -880,6 +880,77 @@ def bash() -> str:
     )
 
 
+HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def lean_diff(clone: Path, base: str, commit: str) -> list[tuple[str, str, int, str]]:
+    """The lines of `.lean` files that differ between `base` and `commit`, as (path, `+` or `-`,
+    line number in `commit` or in `base`, text)."""
+    diff = run(["git", "diff", "-U0", "--no-renames", "--no-prefix", "--no-color", "--no-ext-diff",
+                base, commit, "--", "*.lean"], cwd=clone, capture=True, quiet=True).stdout
+    rows, path, number, left = [], "", {"+": 0, "-": 0}, 0
+    for line in diff.splitlines():
+        if left == 0:  # Between hunks: file headers and hunk headers.
+            if line.startswith("+++ "):
+                path = line[4:]
+            elif hunk := HUNK.match(line):
+                number = {"-": int(hunk[1]), "+": int(hunk[3])}
+                left = int(hunk[2] or 1) + int(hunk[4] or 1)
+        elif line[:1] in number:
+            rows.append((path, line[0], number[line[0]], line[1:]))
+            number[line[0]] += 1
+            left -= 1
+    return rows
+
+
+def code_lines(text: str) -> list[str]:
+    """The lines of Lean source `text`, with comments (`--`, nested `/- -/`, docstrings) and string
+    literals blanked out, so a word in them is not mistaken for code."""
+    out, depth, in_string, i = [], 0, False, 0
+    while i < len(text):
+        two, n, blank = text[i:i + 2], 1, True
+        if in_string:
+            n = 2 if text[i] == "\\" else 1
+            in_string = text[i] != '"'
+        elif depth or two == "/-":
+            if two in ("/-", "-/"):
+                n, depth = 2, depth + (1 if two == "/-" else -1)
+        elif two == "--":
+            end = text.find("\n", i)
+            n = (len(text) if end < 0 else end) - i
+        elif text.startswith("'\"'", i):  # The character literal '"' starts no string.
+            n = 3
+        else:
+            blank = in_string = text[i] == '"'
+        out.append("".join(c if c == "\n" or not blank else " " for c in text[i:i + n]))
+        i += n
+    return "".join(out).split("\n")
+
+
+# Ways for a file to opt out of checking that the axiom check (`collectAxioms`) does not see, and
+# that the linters do not ban: `lint-style.py` bans only `set_option pp|profiler|trace`, and
+# `runPhyslibAlphaLinters` honours `@[nolint]`. `implemented_by` and `@[extern]` swap in code the
+# kernel never checks, `unsafe` and `partial` leave the logic, and the rest silence the linters.
+ESCAPE_HATCHES = re.compile(
+    r"(@\[|\battribute\s*\[)[^\]]*\b(extern|nolint)\b|\bimplemented_by\b|\bunsafe\b"
+    r"|\bpartial\s+(def|instance|abbrev|noncomputable)\b|\bset_option\s+linter\.\S+\s+false\b"
+)
+
+
+def escape_hatches(clone: Path, base: str, commit: str) -> list[str]:
+    """The lines the change adds that use an escape hatch, as `path:line: text`."""
+    found, code = [], {}
+    for path, sign, number, line in lean_diff(clone, base, commit):
+        if sign != "+":
+            continue
+        if path not in code:
+            text = run(["git", "show", f"{commit}:{path}"], cwd=clone, capture=True, quiet=True).stdout
+            code[path] = code_lines(text)
+        if ESCAPE_HATCHES.search(code[path][number - 1]):
+            found.append(f"{path}:{number}: {line.strip()[:110]}")
+    return found
+
+
 def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
     """Check the agent's change without relying on what it reports; raise WorkerError if it fails.
     Return the commit that was checked, which is the one step 11 may push.
@@ -916,6 +987,10 @@ def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
     # PhyslibAlpha builds, and so does every changed file, even one PhyslibAlpha.lean does not
     # import yet (`alphaFileImports` below catches that).
     modules = [module_name(path) for path in lean_files]
+    # No added line opts out of the checks below in a way they cannot see.
+    if hatches := escape_hatches(clone, upstream, checked):
+        raise WorkerError("the change failed its checks (an escape hatch the axiom check and the "
+                          "linters cannot see):\n" + "\n".join(hatches))
     run(["lake", "build", LIBRARY, *modules], cwd=clone)
     # No declaration in a changed file depends on sorry, or on an axiom other than the three
     # standard ones (this catches sorry, admit, a new axiom and native_decide).
