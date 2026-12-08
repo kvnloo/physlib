@@ -85,6 +85,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,7 @@ BASE_BRANCH = "master"
 LIBRARY = "PhyslibAlpha"
 NAME = "physlibAlpha-worker"
 CONFIG = "scripts/worker/physlibAlpha_worker.toml"
+WINDOWS = os.name == "nt"
 
 
 ###################
@@ -176,7 +178,7 @@ def save_location() -> Path:
     if home := os.environ.get("PHYSLIBALPHA_WORKER_HOME"):
         return Path(home).expanduser()
     # - If working on windows, `%LOCALAPPDATA%\physlibAlpha-worker`
-    if os.name == "nt":
+    if WINDOWS:
         local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(local) / NAME
     # - If working on mac or Linux, `$XDG_STATE_HOME/physlibAlpha-worker`, defaulting to
@@ -755,6 +757,34 @@ LINTERS = [
 ]
 
 
+def bash() -> str:
+    """The bash that runs CI's shell linters (`.sh` above), which are bash scripts.
+
+    Running them through bash, rather than as programs, works on Windows, which cannot run a
+    script by its `#!` line, and does not depend on the file's executable bit. On Windows this is
+    the bash of Git for Windows, found next to `git`: `bash.exe` in `System32` or `WindowsApps` is
+    the WSL launcher, which runs the script in Linux, without the clone's Windows tools.
+    """
+    if not WINDOWS:
+        if found := shutil.which("bash"):
+            return found
+        raise WorkerError("`bash` is not installed; CI's linter scripts need it")
+    if git := shutil.which("git"):
+        # `<Git>/cmd/git.exe` (the one on PATH), or `<Git>/mingw64/bin/git.exe`.
+        for root in Path(git).parents[:3]:
+            for candidate in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
+                if candidate.is_file():
+                    return str(candidate)
+    found = shutil.which("bash")
+    if found and Path(found).parent.name.lower() not in ("system32", "windowsapps"):
+        return found
+    raise WorkerError(
+        "no bash found for CI's linter scripts: install Git for Windows "
+        "(https://git-scm.com/download/win), which comes with one, and run the worker again"
+        + (f" (`{found}` is the WSL launcher, which cannot run them on the clone)" if found else "")
+    )
+
+
 def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
     """Check the agent's change without relying on what it reports; raise WorkerError if it fails.
     Return the commit that was checked, which is the one step 11 may push.
@@ -802,7 +832,7 @@ def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
     # The PhyslibAlpha linters that CI (`.github/workflows/build.yml`) runs pass
     # (`alphaFileImports` also checks that PhyslibAlpha.lean imports any new file).
     for linter in LINTERS:
-        run(linter, cwd=clone)
+        run([bash(), *linter] if linter[0].endswith(".sh") else linter, cwd=clone)
     # The checks changed nothing: the commit checked is the commit to push, with nothing beside it.
     after = output(["git", "rev-parse", "HEAD"], cwd=clone)
     dirty = output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=clone)
@@ -1081,6 +1111,7 @@ def work(args: argparse.Namespace) -> int:
     step("7. Reading the task")
     task = determine_task(save / "physlib", tasks_from, args.task, args.input)
     info(f"task: {task.name}" + (f" (from {tasks_from})" if tasks_from else ""))
+    info(f"bash, for CI's linter scripts: {bash()}")  # missing, it stops here, before step 8
 
     step("8. Create a new branch based on upstream/master")
     branch = create_branch(save, started)

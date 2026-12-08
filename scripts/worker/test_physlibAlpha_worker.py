@@ -432,6 +432,8 @@ class LintersTest(unittest.TestCase):
                        ["lake", "exe", "runPhyslibAlphaLinters"], ["lake", "exe", "noAlphaImports"],
                        ["lake", "exe", "alphaFileImports"], ["lake", "exe", "module_doc_lint"]):
             self.assertIn(linter, self.clone.calls)
+        # The shell linter runs through bash (review comment: Windows cannot run it by its `#!`).
+        self.assertIn([worker.bash(), "./scripts/lint/required/alpha/alphaPythonLinters.sh"], self.clone.calls)
         # The linters run on the built library.
         build = next(i for i, cmd in enumerate(self.clone.calls) if cmd[:2] == ["lake", "build"])
         self.assertLess(build, self.clone.calls.index(theorem_lint))
@@ -444,6 +446,79 @@ class LintersTest(unittest.TestCase):
 
     def test_the_agent_may_run_pseudo_lint(self) -> None:
         self.assertIn("Bash(lake exe pseudo_lint:*)", worker.CLAUDE_PERMISSIONS)
+
+
+class BashTest(unittest.TestCase):
+    """Review comment: on Windows, run the `.sh` linter through bash, and fail clearly without one."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+
+    def file(self, path: str) -> Path:
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+        return file
+
+    def bash(self, which: dict[str, Path | None]) -> str:
+        """`bash()` on Windows, with `shutil.which(name)` giving `which[name]`."""
+        def fake_which(name: str) -> str | None:
+            found = which.get(name)
+            return str(found) if found else None
+        with mock.patch.object(worker, "WINDOWS", True), mock.patch.object(worker.shutil, "which", fake_which):
+            return worker.bash()
+
+    def test_git_for_windows_bash_next_to_git(self) -> None:
+        bash = self.file("Git/bin/bash.exe")
+        for git in ("Git/cmd/git.exe", "Git/mingw64/bin/git.exe"):
+            with self.subTest(git=git):
+                self.assertEqual(self.bash({"git": self.file(git)}), str(bash))
+
+    def test_git_for_windows_usr_bin_bash(self) -> None:
+        bash = self.file("Git/usr/bin/bash.exe")
+        self.assertEqual(self.bash({"git": self.file("Git/cmd/git.exe")}), str(bash))
+
+    def test_git_bash_is_preferred_to_the_wsl_launcher(self) -> None:
+        bash = self.file("Git/bin/bash.exe")
+        wsl = self.file("Windows/System32/bash.exe")
+        self.assertEqual(self.bash({"git": self.file("Git/cmd/git.exe"), "bash": wsl}), str(bash))
+
+    def test_another_bash_on_path(self) -> None:
+        bash = self.file("msys64/usr/bin/bash.exe")
+        self.assertEqual(self.bash({"git": None, "bash": bash}), str(bash))
+
+    def test_only_the_wsl_launcher(self) -> None:
+        for launcher in ("Windows/System32/bash.exe", "Users/me/AppData/Local/Microsoft/WindowsApps/bash.exe"):
+            with self.subTest(launcher=launcher):
+                with self.assertRaisesRegex(worker.WorkerError, "Git for Windows.*WSL launcher"):
+                    self.bash({"git": self.file("Git/cmd/git.exe"), "bash": self.file(launcher)})
+
+    def test_no_bash_on_windows(self) -> None:
+        with self.assertRaisesRegex(worker.WorkerError, "install Git for Windows"):
+            self.bash({})
+
+    def test_no_bash_elsewhere(self) -> None:
+        with mock.patch.object(worker, "WINDOWS", False), mock.patch.object(worker.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(worker.WorkerError, "`bash` is not installed"):
+                worker.bash()
+
+    def test_missing_bash_stops_before_the_clone_changes(self) -> None:
+        args = worker.parser().parse_args([])
+        steps = {name: mock.DEFAULT for name in (
+            "save_location", "ensure_fork", "ensure_clone", "choose_agent", "determine_task",
+            "create_branch", "run_task",
+        )}
+        with mock.patch.multiple(worker, **steps) as fakes, \
+                mock.patch.object(worker, "bash", side_effect=worker.WorkerError("no bash")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            fakes["save_location"].return_value = self.root
+            fakes["determine_task"].return_value = TASK
+            with self.assertRaisesRegex(worker.WorkerError, "no bash"):
+                worker.work(args)
+        fakes["determine_task"].assert_called_once()
+        fakes["create_branch"].assert_not_called()
+        fakes["run_task"].assert_not_called()
 
 
 class PromptTest(unittest.TestCase):
@@ -474,7 +549,11 @@ class ReviewPermissionsTest(unittest.TestCase):
 
     def test_claude_reviewer_has_no_shell(self) -> None:
         work = Path("/save/reviews/x/raw-Outputs")
-        command = worker.claude_agent("m", "high").review_command(work)
+        status = json.dumps({"loggedIn": True, "authMethod": "claude.ai"})
+        done = subprocess.CompletedProcess([], 0, status, "")
+        # claude need not be installed, and the real account is not printed.
+        with mock.patch.object(worker, "run", return_value=done), contextlib.redirect_stdout(io.StringIO()):
+            command = worker.claude_agent("m", "high").review_command(work)
         self.assertFalse([arg for arg in command if arg.startswith(("Bash", "WebFetch", "WebSearch"))], command)
         self.assertEqual(command[command.index("--tools") + 1], "Read,Glob,Grep,Agent,Edit,Write")
         self.assertEqual(command[command.index("--permission-mode") + 1], "dontAsk")
