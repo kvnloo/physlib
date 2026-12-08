@@ -6,7 +6,6 @@ Authors: Giuseppe Sorge
 module
 
 public import Physlib.ClassicalMechanics.RigidBody.AngularMomentum
-public import Physlib.ClassicalMechanics.RigidBody.AngularVelocity
 public import Physlib.Mathematics.ForMathlib.OrthogonalMatrix
 /-!
 
