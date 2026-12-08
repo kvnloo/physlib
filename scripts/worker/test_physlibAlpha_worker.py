@@ -109,7 +109,7 @@ EXPECTED = {
     "SorryInDefinition": [("answer", "sorryAx")],
     "PrivateSorry": [("hidden", "sorryAx")],
     "NewAxiom": [("everything", "everything"), ("false_proof", "everything")],
-    # Lean 4.35 makes `native_decide` add an auxiliary axiom for its compiled check.
+    # `native_decide` adds an auxiliary axiom for its compiled check (checked on Lean v4.36.0).
     "NativeDecide": [("big", "big._native.native_decide.ax_1_1")],
     "Honest": [],
 }
@@ -124,9 +124,11 @@ class AxiomCheckTest(unittest.TestCase):
         shutil.copy(ROOT / "lean-toolchain", project / "lean-toolchain")
         (project / "lakefile.toml").write_text('name = "AxiomCheckTest"\n\n[[lean_lib]]\nname = "PhyslibAlpha"\n')
         (project / "PhyslibAlpha").mkdir()
+        # The library's root imports only `Honest`: every other case is a file it does not import.
+        (project / "PhyslibAlpha.lean").write_text("import PhyslibAlpha.Honest\n")
         for name, text in CASES.items():
             (project / "PhyslibAlpha" / f"{name}.lean").write_text(f"namespace {name}\n{text}\nend {name}\n")
-        modules = [f"PhyslibAlpha.{name}" for name in CASES]
+        modules = ["PhyslibAlpha", *(f"PhyslibAlpha.{name}" for name in CASES)]
         built = subprocess.run(["lake", "build", *modules], cwd=project, capture_output=True, text=True)
         if built.returncode != 0:
             raise RuntimeError(f"the test project did not build:\n{built.stdout}\n{built.stderr}")
@@ -156,6 +158,28 @@ class AxiomCheckTest(unittest.TestCase):
     def test_unbuilt_module_fails_closed(self) -> None:
         with self.assertRaises(worker.WorkerError):
             worker.axiom_check(self.project, ["PhyslibAlpha.DoesNotExist"])
+
+    def test_file_the_library_does_not_import(self) -> None:
+        # `BySorry` is built but not imported by PhyslibAlpha.lean; it is checked all the same.
+        self.assertNotIn("BySorry", (self.project / "PhyslibAlpha.lean").read_text())
+        found = worker.axiom_check(self.project, ["PhyslibAlpha", "PhyslibAlpha.BySorry"])
+        self.assertEqual(found, [("BySorry.two_eq_two", ["sorryAx"])])
+
+    def test_malformed_module_fails_closed(self) -> None:
+        # The Python side refuses these before Lean runs; the Lean program refuses them too, for
+        # a caller that skips the Python side.
+        program = Path(self.folder.name) / "AxiomCheck.lean"
+        program.write_text(worker.AXIOM_CHECK_LEAN)
+        for module in ["PhyslibAlpha.Honest Extra", "PhyslibAlpha..Honest", "PhyslibAlpha.Honest.", "",
+                       " PhyslibAlpha.Honest", "\u00abPhyslibAlpha\u00bb.Honest"]:
+            with self.subTest(module=module):
+                with self.assertRaisesRegex(worker.WorkerError, "not a module name"):
+                    worker.axiom_check(self.project, [module])
+                result = subprocess.run(["lake", "env", "lean", "--run", str(program), "marker", module],
+                                        cwd=self.project, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("not a module name", result.stderr)
+                self.assertNotIn("marker ", result.stdout)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -368,9 +392,80 @@ class ConfirmTest(unittest.TestCase):
 
 
 class ModuleNameTest(unittest.TestCase):
+    """Review comment: a malformed module name must fail closed, before the build."""
+
     def test_module_name(self) -> None:
         self.assertEqual(worker.module_name("PhyslibAlpha/Foo/Bar.lean"), "PhyslibAlpha.Foo.Bar")
         self.assertEqual(worker.module_name("PhyslibAlpha.lean"), "PhyslibAlpha")
+        self.assertEqual(worker.module_name("PhyslibAlpha/Spin_Half'.lean"), "PhyslibAlpha.Spin_Half'")
+
+    def test_malformed_paths(self) -> None:
+        # `a.b.lean` would be built as the module `PhyslibAlpha.a.b`, the file `PhyslibAlpha/a/b.lean`.
+        for path in ["PhyslibAlpha/foo bar.lean", "PhyslibAlpha/a-b.lean", "PhyslibAlpha/1Up.lean",
+                     "PhyslibAlpha//X.lean", "PhyslibAlpha/X.lean.txt", "PhyslibAlpha/a.b.lean", ".lean",
+                     "PhyslibAlpha/\u03a8.lean", "PhyslibAlpha/x;rm.lean"]:
+            with self.subTest(path=path):
+                with self.assertRaises(worker.WorkerError):
+                    worker.module_name(path)
+
+    def test_axiom_check_refuses_a_malformed_module_before_running_lean(self) -> None:
+        for module in ["PhyslibAlpha.x; rm -rf ~", "", "PhyslibAlpha..X", "--help"]:
+            with self.subTest(module=module), mock.patch.object(worker, "run") as run:
+                with self.assertRaisesRegex(worker.WorkerError, "not a module name"):
+                    worker.axiom_check(Path("."), ["PhyslibAlpha.Honest", module])
+                run.assert_not_called()
+
+
+class LintersTest(unittest.TestCase):
+    """The safety checks run the linters CI runs on PhyslibAlpha."""
+
+    def setUp(self) -> None:
+        self.clone = FakeClone()
+        self.addCleanup(self.clone.close)
+
+    def test_ci_linters(self) -> None:
+        self.clone.write("PhyslibAlpha/New.lean", "lemma new : True := trivial\n")
+        worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        theorem_lint = ["lake", "exe", "theorem_lint", "PhyslibAlpha"]
+        for linter in (theorem_lint, ["lake", "exe", "pseudo_lint", "PhyslibAlpha"],
+                       ["lake", "exe", "runPhyslibAlphaLinters"], ["lake", "exe", "noAlphaImports"],
+                       ["lake", "exe", "alphaFileImports"], ["lake", "exe", "module_doc_lint"]):
+            self.assertIn(linter, self.clone.calls)
+        # The linters run on the built library.
+        build = next(i for i, cmd in enumerate(self.clone.calls) if cmd[:2] == ["lake", "build"])
+        self.assertLess(build, self.clone.calls.index(theorem_lint))
+
+    def test_malformed_file_name_fails_before_the_build(self) -> None:
+        self.clone.write("PhyslibAlpha/a-b.lean", "lemma new : True := trivial\n")
+        with self.assertRaisesRegex(worker.WorkerError, "PhyslibAlpha/a-b.lean"):
+            worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.assertFalse(any(cmd[:2] == ["lake", "build"] for cmd in self.clone.calls))
+
+    def test_the_agent_may_run_pseudo_lint(self) -> None:
+        self.assertIn("Bash(lake exe pseudo_lint:*)", worker.CLAUDE_PERMISSIONS)
+
+
+class PromptTest(unittest.TestCase):
+    """Every prompt ends with the rules the safety checks enforce."""
+
+    def test_rules(self) -> None:
+        for rule in ("lemma", "Theorems.txt", "theorem_lint", "@[pseudo]", "native_decide"):
+            self.assertIn(rule, worker.WORKER_RULES)
+
+    def test_listed_task(self) -> None:
+        task = worker.determine_task(ROOT, ROOT, "physlibalpha-next-step", None)
+        self.assertTrue(task.prompt.endswith(worker.WORKER_RULES))
+
+    def test_task_with_input(self) -> None:
+        task = worker.determine_task(ROOT, ROOT, "physlibalpha-add", "E = mc^2")
+        self.assertTrue(task.prompt.startswith("The input `X`:"))
+        self.assertTrue(task.prompt.endswith(worker.WORKER_RULES))
+
+    def test_custom_task(self) -> None:
+        task = worker.determine_task(ROOT, None, "custom", "Prove the triangle inequality.")
+        self.assertTrue(task.prompt.startswith("Prove the triangle inequality."))
+        self.assertTrue(task.prompt.endswith(worker.WORKER_RULES))
+        self.assertEqual(task.title, "PhyslibAlpha: Prove the triangle inequality.")
 
 
 if __name__ == "__main__":

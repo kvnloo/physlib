@@ -347,6 +347,7 @@ CLAUDE_PERMISSIONS = [
     "Bash(lake exe cache get:*)",
     "Bash(lake exe lint_all:*)",
     "Bash(lake exe theorem_lint:*)",
+    "Bash(lake exe pseudo_lint:*)",
     "Bash(lake exe forMathlib_lint:*)",
     "Bash(./scripts/lint/required/lint-style.sh:*)",
     "Bash(lake exe module_doc_lint:*)",
@@ -477,6 +478,19 @@ class Task:
 # Returns `Task` using physlibAlpha_worker.toml within the clone, in the
 # upstream/master branch, unless otherwise specified.
 
+# Added to the end of every prompt: what step 10 will refuse, so the agent does not find out only
+# when its work is thrown away.
+WORKER_RULES = f"""\
+Rules of the worker that runs you (its checks refuse a change that breaks them):
+- Change only files in `{LIBRARY}/` and `{LIBRARY}.lean`; delete or rename nothing.
+- Write `lemma`, not `theorem`: a new `theorem` must be listed in \
+`scripts/lint/exemptions/Theorems.txt`, which you may not change, so `theorem_lint` fails.
+- No `sorry`, `admit`, `axiom` or `native_decide`, and no use of a result marked `@[pseudo]`: \
+every declaration in a changed file may depend only on `propext`, `Classical.choice` and \
+`Quot.sound`.
+- Stay on the current branch. Anything you leave uncommitted is committed for you."""
+
+
 def determine_task(clone: Path, tasks_from: Path | None, requested: str | None, user_input: str | None) -> Task:
     """The task the user names, or the config's default; `custom`, or one listed with a skill."""
     def read(path: str) -> str | None:
@@ -486,7 +500,7 @@ def determine_task(clone: Path, tasks_from: Path | None, requested: str | None, 
         if not user_input:
             raise WorkerError('the custom task needs its input: custom "<input>"')
         first_line = (user_input.strip().splitlines() or [""])[0]
-        return Task("custom", user_input, f"{LIBRARY}: {first_line[:72]}")
+        return Task("custom", f"{user_input}\n\n{WORKER_RULES}", f"{LIBRARY}: {first_line[:72]}")
     # A listed task: the config gives the default task and the PR title of each task.
     config_text = read(CONFIG)
     if config_text is None:
@@ -516,7 +530,7 @@ def determine_task(clone: Path, tasks_from: Path | None, requested: str | None, 
     prompt = skill.strip()
     if user_input:
         prompt = f"The input `X`:\n\n{fenced(user_input)}\n\n{prompt}"
-    return Task(name, prompt, titles[name])
+    return Task(name, f"{prompt}\n\n{WORKER_RULES}", titles[name])
 
 
 ###################
@@ -575,14 +589,15 @@ def run_task(save: Path, task: Task, agent: Agent, started: str) -> tuple[AgentR
 # and prints one line, `<marker> <json>`, where the JSON object lists each declaration that depends
 # on an axiom other than the three standard ones, `propext`, `Classical.choice` and `Quot.sound`.
 # A `sorry` or `admit` shows up as the axiom `sorryAx`, `native_decide` as an axiom it adds for its
-# compiled check (`<theorem>._native.native_decide.ax_1_1` in Lean 4.35), and a new `axiom` as
+# compiled check (`<theorem>._native.native_decide.ax_1_1`), and a new `axiom` as
 # itself, so all of them are caught. It checks what Lean elaborated, not the text, so a `sorry` in
 # a comment or docstring is not counted, and a `sorry` produced by a macro or hidden in a helper
 # lemma is. The program lives here rather than in the clone, so the agent cannot edit it, and it
 # is parsed before the modules are loaded, so nothing they define can change how it runs.
 # The declarations of the checked modules are walked directly: the axiom tables in their .olean
 # files were made from the agent's code, so they are not used. Imported declarations (upstream
-# Physlib, Mathlib, Lean) use `collectAxioms`.
+# Physlib, Mathlib, Lean) use `collectAxioms`. An argument that is not a plain module name makes it
+# exit with an error, as does a module that is not built: the check never passes by checking less.
 AXIOM_CHECK_LEAN = r"""
 import Lean
 open Lean
@@ -630,7 +645,15 @@ def axiomsOf (env : Environment) (mods : NameSet) (n : Name)
 
 unsafe def main (args : List String) : IO UInt32 := do
   let marker :: modules := args | throw <| IO.userError "usage: AxiomCheck.lean <marker> <module> ..."
-  let modules := modules.toArray.map String.toName
+  let modules := modules.toArray
+  -- Each argument must be a plain module name: `String.toName` accepts any string, so a name that
+  -- does not print back as the argument (a space, an empty part, a keyword) is refused here
+  -- rather than looked up.
+  for m in modules do
+    if m.toName.isAnonymous || toString m.toName != m then
+      IO.eprintln s!"not a module name: {repr m}"
+      return 1
+  let modules := modules.map String.toName
   let standard : NameSet := [``propext, ``Classical.choice, ``Quot.sound].foldl (·.insert ·) {}
   initSearchPath (← findSysroot)
   -- `initialize` blocks of the modules are not run (no `enableInitializersExecution`).
@@ -652,9 +675,29 @@ unsafe def main (args : List String) : IO UInt32 := do
 """
 
 
+# A part of a module name the worker accepts: an ASCII letter or `_`, then ASCII letters, digits,
+# `_`, `'`, `!` or `?`. Lean allows more (Greek letters, `«a b»`), but no file in Physlib needs it,
+# and anything else is refused before it reaches `lake build` or the axiom check.
+MODULE_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
+
+
+def check_module(module: str) -> str:
+    """`module`, if it is a module name the worker accepts; otherwise raise WorkerError."""
+    if not all(MODULE_PART.fullmatch(part) for part in module.split(".")):
+        raise WorkerError(f"not a module name the worker accepts: {module!r}")
+    return module
+
+
 def module_name(path: str) -> str:
-    """The Lean module of a file, e.g. `PhyslibAlpha.Foo.Bar` for `PhyslibAlpha/Foo/Bar.lean`."""
-    return path.removesuffix(".lean").replace("/", ".")
+    """The Lean module of a file, e.g. `PhyslibAlpha.Foo.Bar` for `PhyslibAlpha/Foo/Bar.lean`;
+    raise WorkerError for a path that is not one (e.g. `PhyslibAlpha/a-b.lean`, or
+    `PhyslibAlpha/a.b.lean`, whose module would be the file `PhyslibAlpha/a/b.lean`)."""
+    if not path.endswith(".lean"):
+        raise WorkerError(f"not a Lean file: {path!r}")
+    parts = path.removesuffix(".lean").split("/")
+    if not all(MODULE_PART.fullmatch(part) for part in parts):
+        raise WorkerError(f"the file {path!r} has no valid Lean module name")
+    return ".".join(parts)
 
 
 def axiom_check(clone: Path, modules: list[str]) -> list[tuple[str, list[str]]]:
@@ -663,6 +706,8 @@ def axiom_check(clone: Path, modules: list[str]) -> list[tuple[str, list[str]]]:
     declaration of the user's own does."""
     if not modules:
         return []
+    for module in modules:
+        check_module(module)
     marker = f"axiom-check-{secrets.token_hex(8)}"
     with tempfile.TemporaryDirectory() as folder:
         program = Path(folder) / "AxiomCheck.lean"
@@ -694,6 +739,20 @@ def commit_leftovers(clone: Path, task: Task, agent: Agent) -> None:
     if output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=clone):
         run(["git", "add", "--all"], cwd=clone)
         run(["git", "commit", "--file", "-"], cwd=clone, stdin_text=f"{task.title}\n\n{agent.co_author}\n")
+
+
+# The linters CI runs on PhyslibAlpha. `theorem_lint` fails on a new `theorem`, since a theorem must
+# be listed in `scripts/lint/exemptions/Theorems.txt`, outside PhyslibAlpha; `pseudo_lint` checks
+# the `@[pseudo]` attribute against `Lean.ofReduceBool`.
+LINTERS = [
+    ["lake", "exe", "runPhyslibAlphaLinters"],
+    ["lake", "exe", "theorem_lint", LIBRARY],
+    ["lake", "exe", "pseudo_lint", LIBRARY],
+    ["lake", "exe", "noAlphaImports"],
+    ["lake", "exe", "alphaFileImports"],
+    ["lake", "exe", "module_doc_lint"],
+    ["./scripts/lint/required/alpha/alphaPythonLinters.sh"],
+]
 
 
 def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
@@ -740,15 +799,9 @@ def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
             "the change failed its checks:\n"
             + "\n".join(f"{name} depends on {', '.join(axioms)}" for name, axioms in bad)
         )
-    # The PhyslibAlpha linters that AGENTS.md lists pass
+    # The PhyslibAlpha linters that CI (`.github/workflows/build.yml`) runs pass
     # (`alphaFileImports` also checks that PhyslibAlpha.lean imports any new file).
-    for linter in [
-        ["lake", "exe", "module_doc_lint"],
-        ["./scripts/lint/required/alpha/alphaPythonLinters.sh"],
-        ["lake", "exe", "runPhyslibAlphaLinters"],
-        ["lake", "exe", "alphaFileImports"],
-        ["lake", "exe", "noAlphaImports"],
-    ]:
+    for linter in LINTERS:
         run(linter, cwd=clone)
     # The checks changed nothing: the commit checked is the commit to push, with nothing beside it.
     after = output(["git", "rev-parse", "HEAD"], cwd=clone)

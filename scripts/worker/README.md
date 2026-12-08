@@ -12,13 +12,13 @@ flowchart TD
         fork["2. Find or create the user's fork of physlib"]
         clone["3. Find or make a clone of the fork"]
         agent["5. Choose the agent (Claude Code, else Codex)"]
-        task["7. Read and check the task and its input from<br>physlibAlpha_worker.toml and .agents/skills/(task)/SKILL.md"]
+        task["7. Read and check the task and its input from<br>physlibAlpha_worker.toml and .agents/skills/(task)/SKILL.md;<br>the prompt ends with the rules step 10 enforces"]
         branch["8. Create a new branch from upstream/master<br>(the first step that changes the clone)"]
         save --> fork --> clone --> agent --> task --> branch
     end
     runTask["9. The agent runs the task in the clone"]
     changed{"Anything changed?"}
-    checks["10. Safety checks, on one commit of everything the agent left<br>(new files included)<br>only PhyslibAlpha changed, nothing deleted,<br>PhyslibAlpha builds,<br>no changed declaration depends on sorry or a<br>non-standard axiom (checked in Lean), linters pass"]
+    checks["10. Safety checks, on one commit of everything the agent left<br>(new files included)<br>only PhyslibAlpha changed, nothing deleted,<br>every file has a valid module name, PhyslibAlpha builds,<br>no changed declaration depends on sorry or a<br>non-standard axiom (checked in Lean),<br>CI's PhyslibAlpha linters pass (theorem_lint and pseudo_lint included)"]
     ask{"11. Show the change (log, status, diff --stat)<br>and ask: push and open the PR?<br>(AI-POLICY §1.7; --yes skips)"}
     pr["11. Push the commit that was checked and open a PR on upstream<br>(--draft: as a draft)"]
     report["12. Do handbook alignment report and post on PR"]
