@@ -11,11 +11,11 @@ flowchart TD
         save["1. Find the save folder"]
         fork["2. Find or create the user's fork of physlib"]
         clone["3. Find or make a clone of the fork"]
-        branch["4. Create a new branch from upstream/master"]
-        agent["6. Choose the agent (Claude Code, else Codex)"]
-        save --> fork --> clone --> branch --> agent
+        agent["5. Choose the agent (Claude Code, else Codex)"]
+        task["7. Read and check the task and its input from<br>physlibAlpha_worker.toml and .agents/skills/(task)/SKILL.md"]
+        branch["8. Create a new branch from upstream/master<br>(the first step that changes the clone)"]
+        save --> fork --> clone --> agent --> task --> branch
     end
-    task["8. Read the task from physlibAlpha_worker.toml<br>and .agents/skills/(task)/SKILL.md"]
     runTask["9. The agent runs the task in the clone"]
     changed{"Anything changed?"}
     checks["10. Safety checks<br>only PhyslibAlpha changed, nothing deleted,<br>PhyslibAlpha builds,<br>no changed declaration depends on sorry or a<br>non-standard axiom (checked in Lean), linters pass"]
@@ -24,7 +24,8 @@ flowchart TD
     clean["13. Delete the branch and print a summary"]
     stop(["Stop with an error, leaving the clone as it is"])
 
-    start --> setup --> task --> runTask --> changed
+    start --> setup --> runTask --> changed
+    setup -- "no such task, or a missing input" --> stop
     changed -- no --> clean
     changed -- yes --> checks
     checks -- pass --> pr --> report --> clean
@@ -39,8 +40,8 @@ flowchart TD
     classDef failStep fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
 
     class start,clean ends
-    class save,fork,clone,branch,agent setupStep
-    class task,runTask,report agentStep
+    class save,fork,clone,branch,agent,task setupStep
+    class runTask,report agentStep
     class changed,checks checkStep
     class pr prStep
     class stop failStep

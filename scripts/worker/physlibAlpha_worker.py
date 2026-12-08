@@ -31,23 +31,25 @@ or as the backend of a more sophisticated engine.
 
    A task with `input = true` must be given an input, `<task> "<input>"`, which is put before
    the skill's text in the prompt, as the input `X`; other tasks take none. The tasks are read
-   from upstream master (step 8), or, with `--tasks-from <path>`, from the Physlib checkout at
+   from upstream master (step 7), or, with `--tasks-from <path>`, from the Physlib checkout at
    <path>, to test changes to them.
 -- custom "<input>": This runs the a custom task on PhyslibAlpha.
 
 ## How it works
 
-The file is in numbered sections, which the worker runs one after the other (sections 5 and 7
-only define the agents and tasks that the later steps use):
+The file is in numbered sections, which the worker runs one after the other (sections 4 and 6
+only define the agents and tasks that the later steps use). Everything that can be checked
+before the run (the agent, the task and its input) is checked before step 8, the first step
+that changes anything in the clone:
 
 1. Determine the save location.
 2. Determine if a fork exists and if not create one.
 3. Determine if a clone already exists, and if not make one.
-4. Create a new branch based on upstream/master.
-5. Infrastructure for Agents.
-6. Finding the model to run the code on.
-7. Infrastructure for Tasks.
-8. Reading the task.
+4. Infrastructure for Agents.
+5. Finding the model to run the code on.
+6. Infrastructure for Tasks.
+7. Reading the task.
+8. Create a new branch based on upstream/master.
 9. Running the task.
 10. Safety checks.
 11. Creating the PR.
@@ -223,30 +225,26 @@ def ensure_clone(save: Path, fork: str) -> Path:
     else:
         save.mkdir(parents=True, exist_ok=True)
         run(["gh", "repo", "clone", fork, str(clone)])
+    # Bring upstream/master up to date. This only updates the remote branch: the clone's own
+    # branches and files are left alone until step 8.
+    run(["git", "-C", str(clone), "fetch", "upstream", BASE_BRANCH])
     return clone
 
 
-###################
-# 4. Create a new branch based on upstream/master
-###################
-# This creates a branch based on upstream/master called `physlibAlpha-worker/<time>`.
-# It also deletes other local branches of that name, to prevent unused works building up.
-def create_branch(save: Path, started: str) -> str:
-    """Update the clone to upstream master, delete earlier runs' branches, and create <branch>."""
-    clone = save / "physlib"
-    run(["git", "-C", str(clone), "fetch", "upstream", BASE_BRANCH])
-    run(["git", "-C", str(clone), "reset", "--hard"])
-    run(["git", "-C", str(clone), "clean", "-fd"])
-    run(["git", "-C", str(clone), "switch", "--detach", f"upstream/{BASE_BRANCH}"])
-    old = output(["git", "-C", str(clone), "branch", "--list", f"{NAME}/*", "--format", "%(refname:short)"])
-    for old_branch in old.splitlines():
-        run(["git", "-C", str(clone), "branch", "-D", old_branch])
-    branch = f"{NAME}/{started}"
-    run(["git", "-C", str(clone), "switch", "--create", branch, f"upstream/{BASE_BRANCH}"])
-    return branch
+def read_from(clone: Path, tasks_from: Path | None, path: str) -> str | None:
+    """`path` from upstream master, or from the checkout `tasks_from`; None if it does not exist.
+
+    Reading upstream/master with `git show` sees neither the clone's working tree nor its branch,
+    so nothing an agent changed in the clone is read back as a task or a skill."""
+    if tasks_from is not None:
+        local = tasks_from / path
+        return local.read_text() if local.is_file() else None
+    result = run(["git", "-C", str(clone), "show", f"upstream/{BASE_BRANCH}:{path}"], capture=True, check=False)
+    return result.stdout if result.returncode == 0 else None
+
 
 ###################
-# 5. Infrastructure for Agents
+# 4. Infrastructure for Agents
 ###################
 # We define the general data class for agents, which are agent agnostic.
 
@@ -326,7 +324,7 @@ class Agent:
 
 
 ###################
-# 6. Finding the model to run the code on
+# 5. Finding the model to run the code on
 ###################
 # Input data and models
 AGENTS = ("claude", "codex")
@@ -456,7 +454,7 @@ def choose_agent(requested: str | None, model: str | None, effort: str) -> Agent
 
 
 ###################
-# 7. Infrastructure for Tasks
+# 6. Infrastructure for Tasks
 ###################
 # We give the underlying infrastructure for tasks
 
@@ -469,7 +467,7 @@ class Task:
 
 
 ###################
-# 8. Reading the task
+# 7. Reading the task
 ###################
 # Returns `Task` using physlibAlpha_worker.toml within the clone, in the
 # upstream/master branch, unless otherwise specified.
@@ -477,12 +475,7 @@ class Task:
 def determine_task(clone: Path, tasks_from: Path | None, requested: str | None, user_input: str | None) -> Task:
     """The task the user names, or the config's default; `custom`, or one listed with a skill."""
     def read(path: str) -> str | None:
-        """`path` from upstream master, or from the checkout `tasks_from`; None if it does not exist."""
-        if tasks_from is not None:
-            local = tasks_from / path
-            return local.read_text() if local.is_file() else None
-        result = run(["git", "-C", str(clone), "show", f"upstream/{BASE_BRANCH}:{path}"], capture=True, check=False)
-        return result.stdout if result.returncode == 0 else None
+        return read_from(clone, tasks_from, path)
     # A custom task: the prompt is the input, the title `PhyslibAlpha: ` and its first line, cut to 72.
     if requested == "custom":
         if not user_input:
@@ -519,6 +512,28 @@ def determine_task(clone: Path, tasks_from: Path | None, requested: str | None, 
     if user_input:
         prompt = f"The input `X`:\n\n{fenced(user_input)}\n\n{prompt}"
     return Task(name, prompt, titles[name])
+
+
+###################
+# 8. Create a new branch based on upstream/master
+###################
+# This creates a branch based on upstream/master called `physlibAlpha-worker/<time>`.
+# It also deletes other local branches of that name, to prevent unused works building up.
+# It is the first step that changes the clone, so it runs only once the agent and the task
+# (steps 5 and 7) have been checked: a mistyped task name or a missing input stops the worker
+# before anything in the clone is reset or deleted.
+def create_branch(save: Path, started: str) -> str:
+    """Reset the clone to upstream master, delete earlier runs' branches, and create <branch>."""
+    clone = save / "physlib"
+    run(["git", "-C", str(clone), "reset", "--hard"])
+    run(["git", "-C", str(clone), "clean", "-fd"])
+    run(["git", "-C", str(clone), "switch", "--detach", f"upstream/{BASE_BRANCH}"])
+    old = output(["git", "-C", str(clone), "branch", "--list", f"{NAME}/*", "--format", "%(refname:short)"])
+    for old_branch in old.splitlines():
+        run(["git", "-C", str(clone), "branch", "-D", old_branch])
+    branch = f"{NAME}/{started}"
+    run(["git", "-C", str(clone), "switch", "--create", branch, f"upstream/{BASE_BRANCH}"])
+    return branch
 
 
 ###################
@@ -756,7 +771,10 @@ def handbook_alignment(save: Path, tasks_from: Path | None, pr_url: str, agent: 
     clone = save / "physlib"
     folder = save / "reviews" / started
     try:
-        skill = ((tasks_from or clone) / ".agents/skills/handbook-alignment/SKILL.md").read_text()
+        # Read from upstream master (or `--tasks-from`), like the tasks, not from the agent's branch.
+        skill = read_from(clone, tasks_from, ".agents/skills/handbook-alignment/SKILL.md")
+        if skill is None:
+            raise WorkerError("there is no skill handbook-alignment")
         if skill.startswith("---"):
             skill = skill.split("---", 2)[-1]  # the text after the frontmatter
         folder.mkdir(parents=True)
@@ -817,15 +835,15 @@ def work(args: argparse.Namespace) -> int:
     step("3. Determine if a clone already exists, and if not make one")
     ensure_clone(save, fork)
 
-    step("4. Create a new branch based on upstream/master")
-    branch = create_branch(save, started)
-
-    step("6. Finding the model to run the code on")
+    step("5. Finding the model to run the code on")
     agent = choose_agent(args.agent, args.model, args.effort)
 
-    step("8. Reading the task")
+    step("7. Reading the task")
     task = determine_task(save / "physlib", tasks_from, args.task, args.input)
     info(f"task: {task.name}" + (f" (from {tasks_from})" if tasks_from else ""))
+
+    step("8. Create a new branch based on upstream/master")
+    branch = create_branch(save, started)
 
     step("9. Running the task")
     result, log, changed = run_task(save, task, agent, started)
