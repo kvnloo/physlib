@@ -1,8 +1,11 @@
-"""Tests of the axiom check in `physlibAlpha_worker.py` (step 10, safety checks).
+"""Tests of `physlibAlpha_worker.py`.
 
-Each case is a file of a small Lean project made in a temporary folder, using only Lean's core
-library and the toolchain in Physlib's `lean-toolchain`, so no Mathlib build is needed. Run from
-the root of a Physlib checkout, with `lake` (elan) installed:
+`AxiomCheckTest` checks the axiom check of step 10 (safety checks). Each case is a file of a small
+Lean project made in a temporary folder, using only Lean's core library and the toolchain in
+Physlib's `lean-toolchain`, so no Mathlib build is needed; it is skipped without `lake` (elan).
+The other tests need only git: they run the worker's steps on a small git repository made in a
+temporary folder, with every `lake`, `gh` and agent call replaced by a stand-in. Run from the root
+of a Physlib checkout:
 
     python3 -m unittest scripts/worker/test_physlibAlpha_worker.py -v
 """
@@ -15,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import physlibAlpha_worker as worker  # noqa: E402
@@ -150,6 +154,135 @@ class AxiomCheckTest(unittest.TestCase):
     def test_unbuilt_module_fails_closed(self) -> None:
         with self.assertRaises(worker.WorkerError):
             worker.axiom_check(self.project, ["PhyslibAlpha.DoesNotExist"])
+
+
+def git(repo: Path, *args: str) -> str:
+    """Run git in `repo`, without the user's hooks; return its output."""
+    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class FakeClone:
+    """A git repository like the worker's clone: `upstream/master` and the branch the agent works
+    on. Every command other than git that the worker runs is recorded instead of run."""
+
+    BRANCH = "physlibAlpha-worker/20260101-000000"
+
+    def __init__(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.save = Path(self.folder.name)  # the save folder; the clone is `<save>/physlib`
+        self.path = self.save / "physlib"
+        self.path.mkdir()
+        git(self.path, "init", "--quiet", "--initial-branch=master")
+        git(self.path, "config", "user.name", "Test")
+        git(self.path, "config", "user.email", "test@example.com")
+        git(self.path, "config", "core.hooksPath", "/dev/null")
+        self.write("PhyslibAlpha.lean", "import PhyslibAlpha.Old\n")
+        self.write("PhyslibAlpha/Old.lean", "theorem old : True := trivial\n")
+        self.write("Physlib.lean", "\n")
+        git(self.path, "add", "--all")
+        git(self.path, "commit", "--quiet", "-m", "base")
+        git(self.path, "update-ref", "refs/remotes/upstream/master", "HEAD")
+        git(self.path, "switch", "--quiet", "--create", self.BRANCH)
+        self.calls: list[list[str]] = []
+        self.on_call = lambda cmd: None  # what a stand-in command does to the clone, if anything
+        real_run = worker.run
+
+        def run(cmd, cwd=None, capture=False, check=True, stdin_text=None, quiet=False):
+            if cmd[0] == "git":
+                return real_run(cmd, cwd=cwd, capture=True, check=check, stdin_text=stdin_text, quiet=True)
+            self.calls.append(list(cmd))
+            self.on_call(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="https://github.com/o/r/pull/1\n", stderr="")
+
+        self.patches = [mock.patch.object(worker, "run", run),
+                        mock.patch.object(worker, "axiom_check", lambda clone, modules: [])]
+        for patch in self.patches:
+            patch.start()
+
+    def write(self, path: str, text: str) -> None:
+        (self.path / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.path / path).write_text(text)
+
+    def close(self) -> None:
+        for patch in self.patches:
+            patch.stop()
+        self.folder.cleanup()
+
+
+TASK = worker.Task("next-step", "Do the next step.", "PhyslibAlpha: the next step")
+AGENT = worker.Agent("claude", "claude-test", "high", ["claude"], lambda folder: ["claude"],
+                     "Co-Authored-By: Claude <noreply@anthropic.com>")
+
+
+class SafetyChecksTest(unittest.TestCase):
+    """Review comment: the style check must see the files the agent created but never added."""
+
+    def setUp(self) -> None:
+        self.clone = FakeClone()
+        self.addCleanup(self.clone.close)
+
+    def test_untracked_new_file_is_committed_then_checked(self) -> None:
+        self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
+        self.clone.write("PhyslibAlpha.lean", "import PhyslibAlpha.Old\nimport PhyslibAlpha.New\n")
+        # What `git ls-files` (used by lint-style.py) lists when the style linter runs.
+        listed = []
+        self.clone.on_call = lambda cmd: listed.append(git(self.clone.path, "ls-files", "PhyslibAlpha/*.lean")) \
+            if "alphaPythonLinters.sh" in cmd[-1] else None
+        checked = worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.assertEqual(checked, git(self.clone.path, "rev-parse", "HEAD"))
+        self.assertEqual(git(self.clone.path, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertIn("PhyslibAlpha/New.lean", listed[0].splitlines())
+        build = next(cmd for cmd in self.clone.calls if cmd[:2] == ["lake", "build"])
+        self.assertIn("PhyslibAlpha.New", build)
+        message = git(self.clone.path, "log", "-1", "--format=%B")
+        self.assertTrue(message.startswith(TASK.title) and AGENT.co_author in message, message)
+
+    def test_untracked_file_outside_physlibalpha_fails(self) -> None:
+        self.clone.write("Physlib/Sneaky.lean", "theorem s : True := trivial\n")
+        with self.assertRaisesRegex(worker.WorkerError, "outside PhyslibAlpha: Physlib/Sneaky.lean"):
+            worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.assertFalse(any(cmd[:2] == ["lake", "build"] for cmd in self.clone.calls))
+
+    def test_deleted_file_fails(self) -> None:
+        (self.clone.path / "PhyslibAlpha/Old.lean").unlink()
+        with self.assertRaisesRegex(worker.WorkerError, "deleted or renamed: PhyslibAlpha/Old.lean"):
+            worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+
+    def test_a_linter_that_changes_the_clone_fails(self) -> None:
+        self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
+        self.clone.on_call = lambda cmd: self.clone.write("PhyslibAlpha/New.lean", "changed\n") \
+            if cmd[-1] == "noAlphaImports" else None
+        with self.assertRaisesRegex(worker.WorkerError, "changed during the checks"):
+            worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+
+    def test_open_pr_refuses_a_commit_that_was_not_checked(self) -> None:
+        self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
+        checked = worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := by sorry\n")
+        with self.assertRaisesRegex(worker.WorkerError, "nothing was pushed"):
+            worker.open_pr(self.clone.save, "me/physlib", FakeClone.BRANCH, checked, TASK, AGENT)
+        git(self.clone.path, "commit", "--quiet", "--all", "-m", "after the checks")
+        with self.assertRaisesRegex(worker.WorkerError, "nothing was pushed"):
+            worker.open_pr(self.clone.save, "me/physlib", FakeClone.BRANCH, checked, TASK, AGENT)
+        self.assertFalse(any(cmd[0] == "gh" for cmd in self.clone.calls))
+
+    def test_open_pr_pushes_the_checked_commit(self) -> None:
+        self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
+        checked = worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
+        pushed = []
+        real_run = worker.run
+
+        def run(cmd, **kwargs):
+            if cmd[:2] == ["git", "push"]:
+                pushed.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return real_run(cmd, **kwargs)
+
+        with mock.patch.object(worker, "run", run):
+            url = worker.open_pr(self.clone.save, "me/physlib", FakeClone.BRANCH, checked, TASK, AGENT)
+        self.assertEqual(pushed, [["git", "push", "origin", f"{checked}:refs/heads/{FakeClone.BRANCH}"]])
+        self.assertEqual(url, "https://github.com/o/r/pull/1")
 
 
 class ModuleNameTest(unittest.TestCase):

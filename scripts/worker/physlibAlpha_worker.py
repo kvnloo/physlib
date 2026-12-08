@@ -680,12 +680,26 @@ def _internal(name: str) -> bool:
     return any(part.startswith("_") for part in name.removeprefix("_private.").split("."))
 
 
-def safety_checks(clone: Path, branch: str) -> None:
-    """Check the agent's change without relying on what it reports; raise WorkerError if it fails.
+def commit_leftovers(clone: Path, task: Task, agent: Agent) -> None:
+    """Commit whatever the agent left uncommitted, new files included, as one commit.
 
-    The change is everything that differs from upstream/master, whether committed or not.
+    The checks below then see exactly what would be pushed: `lint-style.py` (run by
+    `alphaPythonLinters.sh`) lists the files to check with `git ls-files`, so a new file that was
+    never added would otherwise not be checked at all."""
+    if output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=clone):
+        run(["git", "add", "--all"], cwd=clone)
+        run(["git", "commit", "--file", "-"], cwd=clone, stdin_text=f"{task.title}\n\n{agent.co_author}\n")
+
+
+def safety_checks(clone: Path, branch: str, task: Task, agent: Agent) -> str:
+    """Check the agent's change without relying on what it reports; raise WorkerError if it fails.
+    Return the commit that was checked, which is the one step 11 may push.
+
+    The change is everything that differs from upstream/master. It is committed first, so the
+    checks, the commit pushed, and the PR are all the same.
     """
     upstream = f"upstream/{BASE_BRANCH}"
+    commit_leftovers(clone, task, agent)
     problems = []
     # The agent stayed on <branch>, and only added commits to it.
     current = output(["git", "branch", "--show-current"], cwd=clone)
@@ -694,11 +708,10 @@ def safety_checks(clone: Path, branch: str) -> None:
     if run(["git", "merge-base", "--is-ancestor", upstream, "HEAD"], cwd=clone, check=False).returncode != 0:
         problems.append(f"{upstream} is no longer an ancestor of the branch")
     # The changed files, as (status, path). Each line of the diff is git's status letter (`A`
-    # added, `M` modified, `D` deleted; a rename is a `D` and an `A`), a tab and the path; the
-    # files not yet added are new.
-    diff = output(["git", "diff", "--name-status", "--no-renames", upstream], cwd=clone)
-    new = output(["git", "ls-files", "--others", "--exclude-standard"], cwd=clone)
-    changed = [line.split("\t", 1) for line in diff.splitlines()] + [["A", path] for path in new.splitlines()]
+    # added, `M` modified, `D` deleted; a rename is a `D` and an `A`), a tab and the path.
+    checked = output(["git", "rev-parse", "HEAD"], cwd=clone)
+    diff = output(["git", "diff", "--name-status", "--no-renames", upstream, checked], cwd=clone)
+    changed = [line.split("\t", 1) for line in diff.splitlines()]
     lean_files = []
     for status, path in changed:
         # Only files in PhyslibAlpha/ and PhyslibAlpha.lean changed, and none was deleted.
@@ -732,6 +745,12 @@ def safety_checks(clone: Path, branch: str) -> None:
         ["lake", "exe", "noAlphaImports"],
     ]:
         run(linter, cwd=clone)
+    # The checks changed nothing: the commit checked is the commit to push, with nothing beside it.
+    after = output(["git", "rev-parse", "HEAD"], cwd=clone)
+    dirty = output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=clone)
+    if after != checked or dirty:
+        raise WorkerError(f"the clone changed during the checks; the clone {clone} is left as it is:\n{dirty}")
+    return checked
 
 
 ###################
@@ -739,14 +758,16 @@ def safety_checks(clone: Path, branch: str) -> None:
 ###################
 # Opens the PR
 
-def open_pr(save: Path, fork: str, branch: str, task: Task, agent: Agent) -> str:
-    """Commit what is left, push <branch>, and open the PR; return <pr-url>."""
+def open_pr(save: Path, fork: str, branch: str, checked: str, task: Task, agent: Agent) -> str:
+    """Push <branch>, which must still be at the commit the safety checks passed, and open the
+    PR; return <pr-url>."""
     clone = save / "physlib"
     login = fork.split("/")[0]  # the fork is <login>/<name>
-    if output(["git", "status", "--porcelain"], cwd=clone):
-        run(["git", "add", "--all"], cwd=clone)
-        run(["git", "commit", "--file", "-"], cwd=clone, stdin_text=f"{task.title}\n\n{agent.co_author}\n")
-    run(["git", "push", "origin", branch], cwd=clone)
+    if output(["git", "rev-parse", "HEAD"], cwd=clone) != checked or output(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=clone
+    ):
+        raise WorkerError(f"{branch} is no longer the commit the safety checks passed; nothing was pushed")
+    run(["git", "push", "origin", f"{checked}:refs/heads/{branch}"], cwd=clone)
     body = (
         f"Made by {NAME}.\n\n"
         f"Model: {agent.model} ({agent.name}, effort {agent.effort})\n\n"
@@ -851,10 +872,10 @@ def work(args: argparse.Namespace) -> int:
     pr_url = None
     if changed:
         step("10. Safety checks")
-        safety_checks(save / "physlib", branch)
+        checked = safety_checks(save / "physlib", branch, task, agent)
 
         step("11. Creating the PR")
-        pr_url = open_pr(save, fork, branch, task, agent)
+        pr_url = open_pr(save, fork, branch, checked, task, agent)
 
         step("12. Handbook alignment report")
         handbook_alignment(save, tasks_from, pr_url, agent, started)
