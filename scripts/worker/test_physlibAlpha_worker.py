@@ -375,6 +375,86 @@ class EscapeHatchTest(unittest.TestCase):
                          [("PhyslibAlpha/Old.lean", "+", 4, "unsafe def")])
 
 
+class VouchSheetTest(unittest.TestCase):
+    """What to check before vouching for the change, shown at the push prompt."""
+
+    def setUp(self) -> None:
+        self.clone = FakeClone()
+        self.addCleanup(self.clone.close)
+
+    def sheet(self, files: dict[str, str], task: worker.Task = TASK, message: str = "",
+              draft: bool = False) -> str:
+        for path, text in files.items():
+            self.clone.write(path, text)
+        git(self.clone.path, "add", "--all")
+        git(self.clone.path, "commit", "--quiet", "--allow-empty", "-m", "change")
+        return "\n".join(worker.vouch_sheet(self.clone.path, git(self.clone.path, "rev-parse", "HEAD"),
+                                            task, message, draft))
+
+    def test_new_and_changed_declarations(self) -> None:
+        sheet = self.sheet({
+            "PhyslibAlpha/Old.lean": "theorem old : 1 = 1 := rfl\n",
+            "PhyslibAlpha/New.lean": "/-- A lemma.\ndef in a docstring -/\n@[simp] lemma foo : 2 = 2 := rfl\n"
+                                     "instance : Inhabited Nat := ⟨0⟩\n",
+        })
+        self.assertIn("6 changed Lean lines: small, easy to review", sheet)
+        self.assertIn("New declarations:\n+ @[simp] lemma foo : 2 = 2 := rfl\n"
+                      "+ instance : Inhabited Nat := ⟨0⟩\nChanged declarations:\n"
+                      "- theorem old : True := trivial\n+ theorem old : 1 = 1 := rfl", sheet)
+        self.assertNotIn("in a docstring", sheet)
+        self.assertNotIn("must not alter", sheet)
+        self.assertNotIn("hand-back", sheet)
+        self.assertNotIn("draft", sheet)
+
+    def test_alignment_must_not_change_meaning(self) -> None:
+        task = replace(TASK, name="physlibalpha-align-with-handbook")
+        sheet = self.sheet({"PhyslibAlpha/Old.lean": "theorem old : 1 = 1 := rfl\n"}, task)
+        self.assertIn("Changed declarations: the change must not alter their meaning", sheet)
+
+    def test_only_a_new_proof_is_not_a_changed_declaration(self) -> None:
+        sheet = self.sheet({"PhyslibAlpha/Old.lean": "theorem old : True := by\n  trivial\n"})
+        self.assertNotIn("Changed declarations", sheet)
+        self.assertNotIn("New declarations", sheet)
+
+    def test_many_new_declarations_are_cut_short(self) -> None:
+        sheet = self.sheet({"PhyslibAlpha/New.lean": "".join(f"lemma l{i} : True := trivial\n" for i in range(15))})
+        self.assertIn("+ lemma l11 : True", sheet)
+        self.assertNotIn("l12", sheet)
+        self.assertIn("+3 more", sheet)
+
+    def test_references_are_to_be_verified(self) -> None:
+        self.clone.write("docs/references-physlibAlpha.bib", "@article{Known:2007,\n  title = {T},\n}\n")
+        sheet = self.sheet({"PhyslibAlpha/New.lean": "/-- [ref: Known:2007, Missing:1999] -/\n"
+                                                     "-- arXiv:1234.5678, p. 12\n-- see https://example.org\n"
+                                                     "lemma l : True := trivial\n"})
+        self.assertIn("verify each yourself (AI-POLICY.md §2.1)", sheet)
+        self.assertIn("PhyslibAlpha/New.lean:1: /-- [ref: Known:2007, Missing:1999] -/ (not in "
+                      "docs/references-physlibAlpha.bib or docs/references.bib: Missing:1999)", sheet)
+        self.assertIn("PhyslibAlpha/New.lean:2: -- arXiv:1234.5678, p. 12\n", sheet)
+        self.assertIn("PhyslibAlpha/New.lean:3: -- see https://example.org", sheet)
+        self.assertNotIn("New.lean:4:", sheet)
+
+    def test_size_bands_and_long_proofs(self) -> None:
+        proof = "lemma long : True := by\n" + "  skip\n" * 59 + "  trivial\n"
+        sheet = self.sheet({"PhyslibAlpha/New.lean": proof})
+        self.assertIn("61 changed Lean lines: medium", sheet)
+        self.assertIn("PhyslibAlpha/New.lean:1: `lemma long` is 61 lines; AGENTS.md asks for proofs under 50", sheet)
+        sheet = self.sheet({"PhyslibAlpha/New.lean": proof + "\n" + "lemma short : True := trivial\n" * 150})
+        self.assertIn("212 changed Lean lines: very large: consider splitting it", sheet)
+        self.assertNotIn("short` is", sheet)
+        sheet = self.sheet({"PhyslibAlpha/New.lean": "lemma l : True := trivial\n" * 120})
+        self.assertIn("120 changed Lean lines: large", sheet)
+        self.assertNotIn("lines; AGENTS.md", sheet)
+
+    def test_hand_back_and_draft(self) -> None:
+        message = "\n\n".join(f"line {i}" for i in range(12))
+        sheet = self.sheet({}, message=message, draft=True)
+        self.assertIn("The agent's hand-back (check it against the diff):\nline 0\nline 1\n", sheet)
+        self.assertIn("line 9\n(+2 more lines)", sheet)
+        self.assertNotIn("line 10", sheet)
+        self.assertIn("a draft PR is not reviewed until you mark it ready (docs/ReviewGuidelines.md)", sheet)
+
+
 class ConfirmTest(unittest.TestCase):
     """Review comment: show the change and ask before pushing and opening the PR."""
 
@@ -384,7 +464,8 @@ class ConfirmTest(unittest.TestCase):
         self.clone.write("PhyslibAlpha/New.lean", "theorem new : True := trivial\n")
         self.checked = worker.safety_checks(self.clone.path, FakeClone.BRANCH, TASK, AGENT)
 
-    def confirm(self, answers: list[str] | None, tty: bool = True, yes: bool = False) -> tuple[bool, str, list]:
+    def confirm(self, answers: list[str] | None, tty: bool = True, yes: bool = False,
+                **extra) -> tuple[bool, str, list]:
         """Run confirm_push with `answers` typed at the prompt; return its answer, what it printed
         and the git commands it ran."""
         typed = iter(answers or [])
@@ -405,8 +486,17 @@ class ConfirmTest(unittest.TestCase):
         printed = io.StringIO()
         with mock.patch("builtins.input", ask), mock.patch.object(worker.sys.stdin, "isatty", lambda: tty), \
                 mock.patch.object(worker, "run", run), contextlib.redirect_stdout(printed):
-            answer = worker.confirm_push(self.clone.path, FakeClone.BRANCH, self.checked, TASK, AGENT, yes)
+            answer = worker.confirm_push(self.clone.path, FakeClone.BRANCH, self.checked, TASK, AGENT, yes,
+                                         **extra)
         return answer, printed.getvalue(), ran
+
+    def test_yes_shows_the_vouch_sheet(self) -> None:
+        answer, printed, _ = self.confirm(None, tty=False, yes=True, message="States `new`.", draft=True)
+        self.assertTrue(answer)
+        for shown in ("Vouch sheet", "[d] shows the whole diff", "+ theorem new : True := trivial",
+                      "States `new`.", "draft PR is not reviewed"):
+            self.assertIn(shown, printed)
+        self.assertLess(printed.index("Vouch sheet"), printed.index("§1.7"))
 
     def test_shows_the_change_before_asking(self) -> None:
         answer, printed, _ = self.confirm(["y"])
@@ -792,7 +882,8 @@ class PromptTest(unittest.TestCase):
     """Every prompt ends with the rules the safety checks enforce."""
 
     def test_rules(self) -> None:
-        for rule in ("lemma", "Theorems.txt", "theorem_lint", "@[pseudo]", "native_decide"):
+        for rule in ("lemma", "Theorems.txt", "theorem_lint", "@[pseudo]", "native_decide", "unsafe",
+                     "weaken", "`True`", "faithfully", "example", "10 lines", "[TODO]"):
             self.assertIn(rule, worker.WORKER_RULES)
 
     def test_listed_task(self) -> None:
@@ -965,6 +1056,20 @@ class HandbookAlignmentTest(unittest.TestCase):
         self.assertIn("| Naming | n/a |", body)
         self.assertIn("| Style | error | the result is not valid JSON", body)
         self.assertIn("| Strings | error | the improvements are not a list of JSON objects |", body)
+
+    def test_improvements_need_the_fields_of_the_protocol(self) -> None:
+        good = {"file": "", "line": 0, "handbook-line": "Every lemma has a docstring.",
+                "suggestion": "Add a docstring."}
+        self.assertIsNone(worker.result_problem({"score": None, "summary": "", "improvements": [good]}))
+        self.assertIsNone(worker.result_problem({"score": 3}))
+        for broken, problem in (
+            ({k: v for k, v in good.items() if k != "suggestion"}, "an improvement has no suggestion"),
+            ({k: v for k, v in good.items() if k not in ("file", "line")}, "an improvement has no file, line"),
+            ({**good, "suggestion": "  "}, "an improvement has no suggestion"),
+            ({**good, "suggestion": ["Add a docstring."]}, "an improvement has no suggestion"),
+        ):
+            with self.subTest(broken=broken):
+                self.assertEqual(worker.result_problem({"score": 3, "improvements": [broken]}), problem)
 
     def test_a_clone_that_moved_is_not_reviewed(self) -> None:
         git(self.clone.path, "commit", "--quiet", "--allow-empty", "-m", "after the checks")

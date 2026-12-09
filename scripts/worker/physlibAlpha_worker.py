@@ -69,7 +69,8 @@ checkout instead:
     python3 scripts/worker/physlibAlpha_worker.py physlibalpha-align-with-handbook --tasks-from .
 
 Before anything leaves your machine (step 11), the worker shows the task, the commits, the
-`git status` and the `git diff --stat` of the change, and asks: `y` pushes the branch to your
+`git status`, the `git diff --stat` and a vouch sheet of the change (its new and changed
+declarations, the references it adds, its size and the agent's hand-back), and asks: `y` pushes the branch to your
 fork, opens the PR on `leanprover-community/physlib` and posts the handbook alignment report;
 `d` shows the whole diff; `n` (the default) stops, keeping the branch in the clone until the next
 run. Physlib's AI-POLICY.md §1.7 makes you responsible for every line of the PR, so read the
@@ -493,8 +494,17 @@ Rules of the worker that runs you (its checks refuse a change that breaks them):
 `scripts/lint/exemptions/Theorems.txt`, which you may not change, so `theorem_lint` fails.
 - No `sorry`, `admit`, `axiom` or `native_decide`, and no use of a result marked `@[pseudo]`: \
 every declaration in a changed file may depend only on `propext`, `Classical.choice` and \
-`Quot.sound`.
-- Stay on the current branch. Anything you leave uncommitted is committed for you."""
+`Quot.sound`. No `unsafe`, `partial`, `implemented_by`, `extern`, `nolint` or \
+`set_option linter.<name> false` either.
+- Stay on the current branch. Anything you leave uncommitted is committed for you.
+- Do not weaken a statement to prove it: no extra hypotheses that make it easy, and no `True` \
+or other stand-in for what it should say. If you cannot formalize it faithfully, or it appears \
+false, leave it out and say so: that is a good result.
+- Every new `Prop`-valued `def` or `structure` needs a non-trivial `example` of it, or a lemma \
+that uses it, so that it is not vacuous.
+- End with at most 10 lines for the person who will vouch for the change: what each new or \
+changed declaration states, the references you added (with page numbers, or `[TODO]` where you \
+could not check one; AI-POLICY.md §2.1), what you did not check, and what you assumed."""
 
 
 # The open PRs on upstream that change PhyslibAlpha, so the agent does not redo work a person has
@@ -937,16 +947,19 @@ ESCAPE_HATCHES = re.compile(
 )
 
 
+def code_of(clone: Path, commit: str, path: str, cache: dict) -> list[str]:
+    """`code_lines` of `path` at `commit`, kept in `cache`."""
+    if (commit, path) not in cache:
+        text = run(["git", "show", f"{commit}:{path}"], cwd=clone, capture=True, quiet=True).stdout
+        cache[commit, path] = code_lines(text)
+    return cache[commit, path]
+
+
 def escape_hatches(clone: Path, base: str, commit: str) -> list[str]:
     """The lines the change adds that use an escape hatch, as `path:line: text`."""
-    found, code = [], {}
+    found, cache = [], {}
     for path, sign, number, line in lean_diff(clone, base, commit):
-        if sign != "+":
-            continue
-        if path not in code:
-            text = run(["git", "show", f"{commit}:{path}"], cwd=clone, capture=True, quiet=True).stdout
-            code[path] = code_lines(text)
-        if ESCAPE_HATCHES.search(code[path][number - 1]):
+        if sign == "+" and ESCAPE_HATCHES.search(code_of(clone, commit, path, cache)[number - 1]):
             found.append(f"{path}:{number}: {line.strip()[:110]}")
     return found
 
@@ -1025,12 +1038,73 @@ POLICY_NOTE = (
     "was produced. Read the diff before you say yes."
 )
 
+DECLARATION = re.compile(
+    r"\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local)\s+)*"
+    r"(def|lemma|theorem|abbrev|structure|class|inductive|instance|axiom|opaque)\b\s*([^\s:({\[]*)"
+)
+REFERENCE = re.compile(r"\[ref:\s*([^\]]+)\]|arXiv|\bdoi:|\bDOI\b|https?://|\bISBN\b|\bp\.\s*\d")
+BIBS = ("docs/references-physlibAlpha.bib", "docs/references.bib")
+
+
+def vouch_sheet(clone: Path, checked: str, task: Task, message: str, draft: bool) -> list[str]:
+    """What to check before vouching for the change (AI-POLICY.md §1.7). It is read from the text
+    of the diff, so it is a summary only: `[d]` at the prompt shows the whole diff."""
+    upstream = f"upstream/{BASE_BRANCH}"
+    rows, cache = lean_diff(clone, upstream, checked), {}
+    keys = {key for bib in BIBS for key in re.findall(r"@\w+\{([^,\s]+),", run(
+        ["git", "show", f"{checked}:{bib}"], cwd=clone, capture=True, check=False, quiet=True).stdout)}
+    heads: dict[str, dict[str, tuple[str, str]]] = {"+": {}, "-": {}}  # name: (header, line)
+    lines, refs, run_start, previous = [], [], None, None
+    size = len(rows)
+    band = ("small, easy to review" if size < 50 else "medium" if size < 100
+            else "large" if size <= 200 else "very large: consider splitting it")
+    lines.append(f"{size} changed Lean lines: {band} (docs/ReviewGuidelines.md)")
+    for path, sign, number, text in [*rows, ("", "+", 0, "")]:
+        code = code_of(clone, checked if sign == "+" else upstream, path, cache)[number - 1] if path else ""
+        declaration = DECLARATION.match(code) if code.strip() else None
+        consecutive = sign == "+" and previous == (path, number - 1)
+        if run_start and (declaration or not consecutive):  # The end of an added declaration.
+            start_path, start, name = run_start
+            if previous[1] - start + 1 > 50:
+                lines.append(_paint("33", f"{start_path}:{start}: `{name}` is {previous[1] - start + 1} "
+                                          "lines; AGENTS.md asks for proofs under 50"))
+            run_start = None
+        previous = (path, number) if sign == "+" else None
+        if declaration:
+            header = " ".join(code.split(":=")[0].split())  # A new proof is not a change.
+            heads[sign].setdefault(declaration[2] or header, (header, text.strip()[:110]))
+            if sign == "+":
+                run_start = (path, number, f"{declaration[1]} {declaration[2]}".strip())
+        if sign == "+" and (found := REFERENCE.search(text)):
+            missing = [k for k in (found[1] or "").replace(" ", "").split(",") if k and k not in keys]
+            refs.append(f"{path}:{number}: {text.strip()[:110]}"
+                        + (f" (not in {' or '.join(BIBS)}: {', '.join(missing)})" if missing else ""))
+    new = [f"+ {line}" for name, (_, line) in heads["+"].items() if name not in heads["-"]]
+    changed = [(heads["-"][name][1], line) for name, (header, line) in heads["+"].items()
+               if heads["-"].get(name, (header,))[0] != header]
+    if new:
+        lines += ["New declarations:", *new[:12]] + ([f"+{len(new) - 12} more"] if len(new) > 12 else [])
+    if changed:
+        lines.append("Changed declarations" + (": the change must not alter their meaning"
+                                               if task.name == "physlibalpha-align-with-handbook" else ":"))
+        lines += [_paint("33", f"{sign} {head}") for pair in changed for sign, head in zip("-+", pair)]
+    if refs:
+        lines += ["References added; verify each yourself (AI-POLICY.md §2.1):", *refs]
+    if said := [line for line in message.splitlines() if line.strip()]:
+        lines += ["The agent's hand-back (check it against the diff):", *said[:10]]
+        lines += [f"(+{len(said) - 10} more lines)"] if len(said) > 10 else []
+    if draft:
+        lines.append("--draft: a draft PR is not reviewed until you mark it ready (docs/ReviewGuidelines.md).")
+    return lines
+
 
 def confirm_push(
     clone: Path, branch: str, checked: str, task: Task, agent: Agent, yes: bool,
     overlap: list[tuple[OpenPR, list[str]]] | None = None, allow_overlap: bool = False,
+    message: str = "", draft: bool = False,
 ) -> bool:
-    """Show the change, and ask whether to push it, open the PR and post the report.
+    """Show the change, with its vouch sheet (from the agent's final `message`, and `draft`), and
+    ask whether to push it, open the PR and post the report.
     Return True to go ahead; raise WorkerError if there is no terminal to ask on, or if the change
     `overlap`s an open PR under `yes` without `allow_overlap`."""
     upstream = f"upstream/{BASE_BRANCH}"
@@ -1045,6 +1119,9 @@ def confirm_push(
                            "does not duplicate them:"))
         for pr, files in overlap:
             print(_paint("33", f"      #{pr.number} {pr.title} (by {pr.author}): {', '.join(files)}"))
+    info("Vouch sheet (a summary of the text of the diff; [d] shows the whole diff):")
+    for line in vouch_sheet(clone, checked, task, message, draft):
+        info(f"  {line}")
     info(POLICY_NOTE)
     if yes and overlap and not allow_overlap:
         raise WorkerError(
@@ -1146,6 +1223,11 @@ def result_problem(result: object) -> str | None:
     improvements = result.get("improvements", [])
     if not (isinstance(improvements, list) and all(isinstance(i, dict) for i in improvements)):
         return "the improvements are not a list of JSON objects"
+    for improvement in improvements:
+        if missing := {"file", "line", "handbook-line", "suggestion"} - improvement.keys():
+            return f"an improvement has no {', '.join(sorted(missing))}"
+        if not (isinstance(improvement["suggestion"], str) and improvement["suggestion"].strip()):
+            return "an improvement has no suggestion"
     return None
 
 
@@ -1319,7 +1401,8 @@ def work(args: argparse.Namespace) -> int:
         fresh = open_prs()
         prs = fresh if fresh is not None else prs
         overlap = overlapping(save / "physlib", checked, prs) if prs else []
-        if confirm_push(save / "physlib", branch, checked, task, agent, args.yes, overlap, args.allow_overlap):
+        if confirm_push(save / "physlib", branch, checked, task, agent, args.yes, overlap, args.allow_overlap,
+                        message=result.message, draft=args.draft):
             pr_url = open_pr(save, fork, branch, checked, task, agent, args.draft)
 
             step("12. Handbook alignment report")
